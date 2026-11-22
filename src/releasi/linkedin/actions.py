@@ -128,6 +128,49 @@ class LinkedInActions:
             return self.page.locator('button').nth(idx)
         return None
 
+    async def _find_profile_more_button(self) -> Optional[Locator]:
+        """Find the profile's own "More" button, never the global nav one.
+
+        Skips anything inside the site header or navigation, prefers a button
+        in the same section as the profile-owner H1, then any in <main>.
+        Index-based like _find_button_by_js, so the DOM is not mutated.
+        """
+        idx = await self.page.evaluate("""() => {
+            const buttons = Array.from(document.querySelectorAll('button'));
+            const NAV = 'nav, [role="navigation"], [role="banner"], #global-nav, [class*="global-nav"]';
+            // A <header> only counts as site chrome when it holds the search
+            // box or the feed link; a profile top card may itself be a <header>.
+            const inSiteHeader = (btn) => {
+                const h = btn.closest('header');
+                return !!h && !!h.querySelector('input[placeholder*="Search" i], a[href*="/feed"]');
+            };
+            const isMore = (btn) => {
+                const label = (btn.getAttribute('aria-label') || '').trim();
+                const text = (btn.innerText || '').trim();
+                return label === 'More' || label === 'More actions' || text === 'More';
+            };
+            const visible = (btn) => {
+                const style = window.getComputedStyle(btn);
+                if (style.display === 'none' || style.visibility === 'hidden') return false;
+                return !(btn.offsetParent === null && style.position !== 'fixed');
+            };
+            const cands = buttons
+                .map((btn, i) => ({btn, i}))
+                .filter(({btn}) => isMore(btn) && visible(btn) && !btn.closest(NAV) && !inSiteHeader(btn));
+            if (!cands.length) return -1;
+            const h1 = document.querySelector('main h1') || document.querySelector('h1');
+            if (h1) {
+                const section = h1.closest('section');
+                const near = section && cands.find(({btn}) => section.contains(btn));
+                if (near) return near.i;
+            }
+            const inMain = cands.find(({btn}) => btn.closest('main'));
+            return inMain ? inMain.i : -1;
+        }""")
+        if idx >= 0:
+            return self.page.locator('button').nth(idx)
+        return None
+
     async def _find_dropdown_item_by_js(self, text: str) -> Optional[Locator]:
         """Find a dropdown menu item by visible text using JavaScript.
         Uses word-boundary matching: item text must equal the query exactly,
@@ -439,28 +482,15 @@ class LinkedInActions:
         if more_btn:
             logger.info("action.more_found", method="get_by_role_more_actions")
 
-        # 2b. Fallback: try just "More"
+        # 2b. Profile-scoped "More". Since 2026-11-17 LinkedIn's global nav has
+        # its own "More" button (Puzzle games, Dashboard, Groups...) that comes
+        # first in the DOM. An unscoped get_by_role("button", name="More")
+        # opened that menu on every Follow-primary profile, so Connect was
+        # never found. Never fall back to an unscoped "More" lookup again.
         if not more_btn:
-            more_btn = await self._try_locator(
-                self.page.get_by_role("button", name="More", exact=True),
-                timeout_ms=2000,
-            )
+            more_btn = await self._find_profile_more_button()
             if more_btn:
-                logger.info("action.more_found", method="get_by_role_exact")
-
-        # 2c. CSS selectors
-        if not more_btn:
-            more_btn = await self._find_element(
-                selectors.CONNECT_BUTTON_MORE_DROPDOWN, timeout_ms=3000,
-            )
-            if more_btn:
-                logger.info("action.more_found", method="css")
-
-        # 2d. JavaScript fallback
-        if not more_btn:
-            more_btn = await self._find_button_by_js("More")
-            if more_btn:
-                logger.info("action.more_found", method="javascript")
+                logger.info("action.more_found", method="profile_scoped")
 
         if not more_btn:
             logger.warning("action.more_button_not_found", url=profile_url)
