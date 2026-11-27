@@ -57,3 +57,26 @@ def test_capture_matches_encoded_slug_and_never_raises():
     assert asyncio.run(ps.capture(page, "https://linkedin.com/in/jörg"))["degree"] == "3rd"
     assert asyncio.run(ps.capture(_Page("https://www.linkedin.com/in/sam", boom=True),
                                   "https://linkedin.com/in/sam")) is None
+
+
+def test_country_guess():
+    g = ps._country_guess
+    assert g("Barcelona, Catalonia, Spain") == "Spain"
+    assert g("Austin, Texas, United States") == "United States"
+    assert g("Toronto, Ontario") == "Canada"
+    assert g("London, England, United Kingdom") == "United Kingdom"
+    assert g("Manchester, England") == "United Kingdom"
+    assert g("San Francisco Bay Area") == "United States"
+    assert g("Greater Toronto Area") == "Canada"
+    assert g("Dubai, United Arab Emirates") == "United Arab Emirates"
+    assert g("Germany") == "Germany"
+    assert g("Some Unmapped Metropolitan Area") is None
+    assert g("Tbilisi, Georgia") is None
+    assert g(None) is None and g("") is None
+
+
+def test_summarize_location_fields():
+    out = ps.summarize({"location": "Berlin, Germany", "top_card_found": True})
+    assert out["location"] == "Berlin, Germany" and out["country_guess"] == "Germany"
+    assert out["top_card_found"] is True and out["v"] == 2
+    assert ps.summarize({})["location"] is None

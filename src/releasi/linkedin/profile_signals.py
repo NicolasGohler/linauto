@@ -17,7 +17,7 @@ from playwright.async_api import Page
 
 logger = structlog.get_logger()
 
-SIGNALS_VERSION = 1
+SIGNALS_VERSION = 2  # v2: degree scoped to the top card, location added
 
 _JS = r"""
 () => {
@@ -34,12 +34,48 @@ _JS = r"""
   }
   out.sections = Object.keys(sections).slice(0, 25);
 
-  // Degree: first standalone "1st" / "2nd" / "3rd" / "3rd+" label near the top.
+  // Top card: the section holding the profile name. Degree and location are
+  // read only from here; sidebar cards ("People also viewed", Premium upsells)
+  // carry their own "1st"/"2nd" badges further down the page.
+  const h1 = main.querySelector('h1');
+  let top = h1 ? h1.closest('section') : null;
+  if (!top && h1) {
+    top = h1;
+    for (let i = 0; i < 5 && top.parentElement && top.parentElement !== main; i++) top = top.parentElement;
+  }
+  out.top_card_found = !!top;
+
+  // Degree: standalone "1st" / "2nd" / "3rd" / "3rd+" label in the top card only.
   out.degree = null;
-  for (const el of main.querySelectorAll('span, div, p')) {
-    if (el.children.length > 2) continue;
-    const m = txt(el).match(/^[·•\s]*(1st|2nd|3rd\+?)[·•\s]*$/i);
-    if (m) { out.degree = m[1].toLowerCase(); break; }
+  if (top) {
+    for (const el of top.querySelectorAll('span, div, p')) {
+      if (el.children.length > 2) continue;
+      const t = txt(el);
+      const m = t.match(/^[·•\s]*(1st|2nd|3rd\+?)[·•\s]*$/i)
+             || t.match(/^(1st|2nd|3rd\+?)\s+degree connection$/i);
+      if (m) { out.degree = m[1].toLowerCase(); break; }
+    }
+  }
+
+  // Location: the top-card line that sits in front of the "Contact info" link.
+  out.location = null;
+  const contact = top && top.querySelector('a[href*="contact-info"], a[id*="contact-info"]');
+  const sep = s => /^[·•|\s]*$/.test(s);
+  let box = contact;
+  for (let lvl = 0; box && lvl < 4 && out.location === null; lvl++) {
+    box = box.parentElement;
+    if (!box || box === top.parentElement) break;
+    const lines = (box.innerText || box.textContent || '').split('\n').map(l => l.trim());
+    const idx = lines.findIndex(l => /contact info/i.test(l));
+    if (idx < 0) continue;
+    const head = lines[idx].replace(/contact info/i, '').replace(/[·•|\s]+$/, '').trim();
+    if (head) { out.location = head; break; }
+    for (let j = idx - 1; j >= 0; j--) {
+      const l = lines[j].replace(/^[·•|\s]+|[·•|\s]+$/g, '');
+      if (sep(lines[j]) || !l) continue;
+      if (l.length <= 100 && !/^(1st|2nd|3rd\+?)$/i.test(l)) out.location = l;
+      break;
+    }
   }
 
   // Connection / follower counts and the mutual-connections line.
@@ -126,6 +162,72 @@ def _mutual_count(text: Optional[str]) -> Optional[int]:
     m = re.search(r"([\d,]+)\s+mutual connections?", text, re.I)
     return int(m.group(1).replace(",", "")) if m else None
 
+_US_STATES = {
+    "alabama", "alaska", "arizona", "arkansas", "california", "colorado", "connecticut",
+    "delaware", "florida", "georgia", "hawaii", "idaho", "illinois", "indiana", "iowa",
+    "kansas", "kentucky", "louisiana", "maine", "maryland", "massachusetts", "michigan",
+    "minnesota", "mississippi", "missouri", "montana", "nebraska", "nevada", "new hampshire",
+    "new jersey", "new mexico", "new york", "north carolina", "north dakota", "ohio",
+    "oklahoma", "oregon", "pennsylvania", "rhode island", "south carolina", "south dakota",
+    "tennessee", "texas", "utah", "vermont", "virginia", "washington", "west virginia",
+    "wisconsin", "wyoming", "district of columbia",
+}
+_CA_PROVINCES = {
+    "ontario", "quebec", "québec", "british columbia", "alberta", "manitoba", "saskatchewan",
+    "nova scotia", "new brunswick", "newfoundland and labrador", "prince edward island",
+}
+_UK_NATIONS = {"england", "scotland", "wales", "northern ireland"}
+_COUNTRY_ALIASES = {
+    "usa": "United States", "us": "United States", "united states of america": "United States",
+    "uk": "United Kingdom", "uae": "United Arab Emirates",
+}
+# Metro labels LinkedIn shows without a country (most common ones only).
+_METRO_COUNTRY = {
+    "san francisco bay area": "United States", "new york city metropolitan area": "United States",
+    "greater boston": "United States", "los angeles metropolitan area": "United States",
+    "greater chicago area": "United States", "greater seattle area": "United States",
+    "dallas-fort worth metroplex": "United States", "washington dc-baltimore area": "United States",
+    "atlanta metropolitan area": "United States", "greater houston": "United States",
+    "miami-fort lauderdale area": "United States", "denver metropolitan area": "United States",
+    "austin, texas metropolitan area": "United States", "greater philadelphia": "United States",
+    "greater toronto area": "Canada", "greater montreal metropolitan area": "Canada",
+    "greater vancouver metropolitan area": "Canada", "greater calgary metropolitan area": "Canada",
+    "greater london": "United Kingdom", "greater manchester": "United Kingdom",
+    "greater sydney area": "Australia", "greater melbourne area": "Australia",
+    "greater paris metropolitan region": "France", "greater munich metropolitan area": "Germany",
+    "berlin metropolitan area": "Germany", "greater madrid metropolitan area": "Spain",
+    "greater barcelona metropolitan area": "Spain", "greater dublin": "Ireland",
+    "amsterdam area": "Netherlands", "dubai, united arab emirates": "United Arab Emirates",
+}
+
+
+def _country_guess(location: Optional[str]) -> Optional[str]:
+    """Best-effort country from a LinkedIn location string. None when unsure."""
+    if not location:
+        return None
+    loc = re.sub(r"\s+", " ", location).strip()
+    low = loc.lower()
+    if low in _METRO_COUNTRY:
+        return _METRO_COUNTRY[low]
+    parts = [p.strip() for p in loc.split(",") if p.strip()]
+    if not parts:
+        return None
+    last = parts[-1]
+    key = last.lower()
+    if key in _COUNTRY_ALIASES:
+        return _COUNTRY_ALIASES[key]
+    if key == "georgia":
+        return None  # US state or the country: can't tell without more context
+    if key in _US_STATES:
+        return "United States"
+    if key in _CA_PROVINCES:
+        return "Canada"
+    if key in _UK_NATIONS:
+        return "United Kingdom"
+    if len(parts) == 1 and re.search(r"\b(area|metropolitan|metroplex|region|greater)\b", key):
+        return None  # unmapped metro label
+    return last
+
 
 def _tenure_months(raw: Optional[str]) -> Optional[int]:
     if not raw:
@@ -143,6 +245,9 @@ def summarize(raw: dict) -> dict:
     return {
         "v": SIGNALS_VERSION,
         "degree": raw.get("degree"),
+        "top_card_found": raw.get("top_card_found"),
+        "location": raw.get("location"),
+        "country_guess": _country_guess(raw.get("location")),
         "mutual_connections": _mutual_count(raw.get("mutual_text")),
         "connections": _parse_count(raw.get("connections")),
         "connections_plus": raw.get("connections_plus"),
