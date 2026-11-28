@@ -80,3 +80,24 @@ def test_summarize_location_fields():
     assert out["location"] == "Berlin, Germany" and out["country_guess"] == "Germany"
     assert out["top_card_found"] is True and out["v"] == ps.SIGNALS_VERSION
     assert ps.summarize({})["location"] is None
+
+
+def test_country_guess_bare_label_must_be_a_country():
+    g = ps._country_guess
+    assert g("Switzerland") == "Switzerland"
+    assert g("Netherlands") == "Netherlands"
+    assert g("KÖR Group") is None  # company name read from the top card
+    assert g("Zürich Metropolitan Area") is None
+
+
+def test_degree_inference():
+    s = ps.summarize
+    # "1st" on an invite target with mutuals is really 2nd degree
+    out = s({"degree": "1st", "degree_labels": ["1st"], "mutual_text": "Sam is a mutual connection"})
+    assert out["degree"] == "2nd" and out["degree_label"] == "1st"
+    # lone "1st" with no mutuals: unknown, not guessed
+    assert s({"degree": "1st", "degree_labels": ["1st"]})["degree"] is None
+    # a real 2nd/3rd label wins over a stray "1st"
+    assert s({"degree": "1st", "degree_labels": ["1st", "3rd+"]})["degree"] == "3rd"
+    assert s({"degree": "3rd"})["degree"] == "3rd"
+    assert s({})["degree"] is None

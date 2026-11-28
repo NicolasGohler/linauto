@@ -17,7 +17,8 @@ from playwright.async_api import Page
 
 logger = structlog.get_logger()
 
-SIGNALS_VERSION = 3  # v2: degree scoped to the top card + location; v3: top-card fallbacks + layout probe
+SIGNALS_VERSION = 4  # v2: degree scoped to the top card + location; v3: top-card fallbacks + layout probe;
+                     # v4: degree inferred (mutuals => 2nd, invite target never 1st), all labels logged
 
 _JS = r"""
 () => {
@@ -77,16 +78,20 @@ _JS = r"""
     top_card_text_len: top ? txt(top).length : null,
   };
 
-  // Degree: standalone "1st" / "2nd" / "3rd" / "3rd+" label in the top card only.
-  out.degree = null;
+  // Degree: every standalone "1st" / "2nd" / "3rd" / "3rd+" text node in the
+  // top card, in page order. Text nodes, not elements, so a visible label and
+  // its screen-reader twin can't merge into one string that matches nothing.
+  out.degree = null; out.degree_labels = [];
   if (top) {
-    for (const el of top.querySelectorAll('span, div, p')) {
-      if (el.children.length > 2) continue;
-      const t = txt(el);
+    const walker = document.createTreeWalker(top, NodeFilter.SHOW_TEXT);
+    let node;
+    while ((node = walker.nextNode()) && out.degree_labels.length < 6) {
+      const t = (node.nodeValue || '').trim();
       const m = t.match(/^[·•\s]*(1st|2nd|3rd\+?)[·•\s]*$/i)
-             || t.match(/^(1st|2nd|3rd\+?)\s+degree connection$/i);
-      if (m) { out.degree = m[1].toLowerCase(); break; }
+             || t.match(/^(1st|2nd|3rd\+?)\s+degree\s+connection$/i);
+      if (m) out.degree_labels.push(m[1].toLowerCase());
     }
+    out.degree = out.degree_labels[0] || null;
   }
 
   // Location: the top-card line that sits in front of the "Contact info" link.
@@ -213,6 +218,26 @@ _COUNTRY_ALIASES = {
     "usa": "United States", "us": "United States", "united states of america": "United States",
     "uk": "United Kingdom", "uae": "United Arab Emirates",
 }
+_COUNTRIES = {
+    c.strip() for c in """
+afghanistan|albania|algeria|andorra|angola|argentina|armenia|australia|austria|azerbaijan|bahamas|
+bahrain|bangladesh|barbados|belarus|belgium|belize|benin|bhutan|bolivia|bosnia and herzegovina|
+botswana|brazil|brunei|bulgaria|burkina faso|burundi|cambodia|cameroon|canada|cape verde|chad|chile|
+china|colombia|costa rica|croatia|cuba|cyprus|czechia|czech republic|denmark|djibouti|
+dominican republic|ecuador|egypt|el salvador|estonia|eswatini|ethiopia|fiji|finland|france|gabon|
+gambia|germany|ghana|greece|guatemala|guinea|guyana|haiti|honduras|hong kong|hungary|iceland|
+india|indonesia|iran|iraq|ireland|israel|italy|ivory coast|côte d'ivoire|jamaica|japan|jordan|
+kazakhstan|kenya|kosovo|kuwait|kyrgyzstan|laos|latvia|lebanon|lesotho|liberia|libya|liechtenstein|
+lithuania|luxembourg|macao|madagascar|malawi|malaysia|maldives|mali|malta|mauritania|mauritius|mexico|
+moldova|monaco|mongolia|montenegro|morocco|mozambique|myanmar|namibia|nepal|netherlands|new zealand|
+nicaragua|niger|nigeria|north macedonia|norway|oman|pakistan|palestine|panama|papua new guinea|
+paraguay|peru|philippines|poland|portugal|puerto rico|qatar|romania|russia|rwanda|saudi arabia|
+senegal|serbia|seychelles|sierra leone|singapore|slovakia|slovenia|somalia|south africa|south korea|
+spain|sri lanka|sudan|suriname|sweden|switzerland|syria|taiwan|tajikistan|tanzania|thailand|togo|
+trinidad and tobago|tunisia|türkiye|turkey|turkmenistan|uganda|ukraine|united arab emirates|
+united kingdom|united states|uruguay|uzbekistan|venezuela|vietnam|yemen|zambia|zimbabwe
+""".replace("\n", "").split("|")
+}
 # Metro labels LinkedIn shows without a country (most common ones only).
 _METRO_COUNTRY = {
     "san francisco bay area": "United States", "new york city metropolitan area": "United States",
@@ -256,8 +281,10 @@ def _country_guess(location: Optional[str]) -> Optional[str]:
         return "Canada"
     if key in _UK_NATIONS:
         return "United Kingdom"
-    if len(parts) == 1 and re.search(r"\b(area|metropolitan|metroplex|region|greater)\b", key):
-        return None  # unmapped metro label
+    if len(parts) == 1:
+        # A bare label is only trusted when it names a country; otherwise it is
+        # an unmapped metro or a company name read from the top card.
+        return last if key in _COUNTRIES else None
     return last
 
 
@@ -271,12 +298,31 @@ def _tenure_months(raw: Optional[str]) -> Optional[int]:
     return (int(yrs.group(1)) * 12 if yrs else 0) + (int(mos.group(1)) if mos else 0)
 
 
+def _degree(labels: list, mutuals: Optional[int]) -> Optional[str]:
+    """Connection degree of a profile we just sent an invite to (or skipped).
+
+    The live top card shows a "1st" label on almost every 2nd-degree profile
+    (180 of 193 rows with mutuals in v1), so the raw label is not trusted:
+    mutual connections only exist at 2nd degree, and an invite target is never
+    1st. A lone "1st" with no mutuals is unknown, not guessed.
+    """
+    if mutuals:
+        return "2nd"
+    for label in labels:
+        if label in ("2nd", "3rd", "3rd+"):
+            return "3rd" if label.startswith("3rd") else label
+    return None
+
+
 def summarize(raw: dict) -> dict:
     """Turn the raw DOM read into stored signals. Pure, unit-testable."""
     ages = [a for a in (_age_days(x) for x in raw.get("activity_ages") or []) if a is not None]
     return {
         "v": SIGNALS_VERSION,
-        "degree": raw.get("degree"),
+        "degree": _degree(raw.get("degree_labels") or ([raw["degree"]] if raw.get("degree") else []),
+                          _mutual_count(raw.get("mutual_text"))),
+        "degree_label": raw.get("degree"),
+        "degree_labels": raw.get("degree_labels"),
         "top_card_found": raw.get("top_card_found"),
         "top_card_method": raw.get("top_card_method"),
         "layout": raw.get("layout"),
