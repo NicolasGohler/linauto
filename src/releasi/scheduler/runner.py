@@ -231,6 +231,27 @@ def _acct_local_now(account):
             pass
     return datetime.now(_dt_tz.utc)
 
+def _acct_day_start_utc(account) -> datetime:
+    """The account's local midnight today, as naive UTC (for per-local-day caps)."""
+    local = _acct_local_now(account)
+    midnight = local.replace(hour=0, minute=0, second=0, microsecond=0)
+    return midnight.astimezone(_dt_tz.utc).replace(tzinfo=None)
+
+
+def _followup_cycle_allowance(remaining_cap: int, now: datetime, window_end: datetime,
+                              cycle_minutes: int = 30) -> int:
+    """How many follow-up leads to start this cycle so the cap spreads over the window.
+
+    Pure. remaining_cap leads over the cycles left before window_end, rounded up,
+    at least 1 while there is cap left.
+    """
+    if remaining_cap <= 0:
+        return 0
+    minutes_left = max(0.0, (window_end - now).total_seconds() / 60)
+    cycles_left = max(1, int(minutes_left // cycle_minutes))
+    return max(1, -(-remaining_cap // cycles_left))
+
+
 import re as _re
 
 
@@ -1764,7 +1785,23 @@ async def dispatch_followups():
             # settings.followup_daily_cap + get_followup_sequences_started_today
             # pair — semantics preserved (3-message sequence to one lead = 1
             # against the cap) while now correctly co-counting broadcast sends.
-            sent_today = await repo.get_distinct_message_recipients_today(account.id)
+            # Follow-ups only go out inside the account's local work window
+            # (same window as connection requests). Before 2026-11-28 there was
+            # no window, and the cap reset at UTC midnight, so everything held
+            # back during the day went out in one burst at ~7 PM Toronto.
+            window_start, window_end = _continuous_window(account)
+            if not (window_start <= now < window_end):
+                logger.debug(
+                    "followup.outside_window",
+                    account=account.name,
+                    window_start=str(window_start),
+                    window_end=str(window_end),
+                )
+                continue
+
+            sent_today = await repo.get_distinct_message_recipients_today(
+                account.id, day_start=_acct_day_start_utc(account)
+            )
             daily_cap = account.daily_message_limit or 15
             if sent_today >= daily_cap:
                 logger.info(
@@ -1802,7 +1839,12 @@ async def dispatch_followups():
                 # Track sends in this dispatch cycle so we respect the cap even
                 # if DailyStat writes haven't been flushed yet.
                 sent_this_cycle = 0
-                remaining_cap = daily_cap - sent_today
+                # Spread the day's cap over the rest of the window instead of
+                # spending it all in the first cycle that finds due leads.
+                remaining_cap = min(
+                    daily_cap - sent_today,
+                    _followup_cycle_allowance(daily_cap - sent_today, now, window_end),
+                )
 
                 # Mirror the connection-request dispatcher's session-health
                 # heuristics. Before this was added, 5+ followups would fail
@@ -1983,7 +2025,9 @@ async def dispatch_broadcasts():
             # ── Unified per-lead daily cap pre-check ──────────────────────
             # Distinct leads that received a message today (broadcast OR
             # follow-up). A 3-message sequence to one lead counts as one.
-            distinct_today = await repo.get_distinct_message_recipients_today(account.id)
+            distinct_today = await repo.get_distinct_message_recipients_today(
+                account.id, day_start=_acct_day_start_utc(account)
+            )
             daily_cap = account.daily_message_limit or 15
             remaining_cap = daily_cap - distinct_today
             if remaining_cap <= 0:

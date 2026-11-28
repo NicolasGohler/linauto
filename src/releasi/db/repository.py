@@ -3638,7 +3638,8 @@ class Repository:
         return result.scalar_one_or_none() or 0
 
     async def get_distinct_message_recipients_today(
-        self, account_id: str, at: Optional[datetime] = None
+        self, account_id: str, at: Optional[datetime] = None,
+        day_start: Optional[datetime] = None,
     ) -> int:
         """Distinct leads that received a message today (broadcast OR follow-up).
 
@@ -3647,9 +3648,12 @@ class Repository:
         broadcast sequence to one person counts as one. Preserves the historical
         follow-up cap semantics (which also counted distinct sequences, not
         individual messages) while extending it to include broadcast sends.
+
+        `day_start` (naive UTC) sets where "today" begins, e.g. the account's
+        local midnight. Without it the day starts at UTC midnight.
         """
         now = at or datetime.utcnow()
-        today_start = now.replace(hour=0, minute=0, second=0, microsecond=0)
+        today_start = day_start or now.replace(hour=0, minute=0, second=0, microsecond=0)
         result = await self.session.execute(
             select(func.count(func.distinct(ActionLog.lead_id)))
             .where(
