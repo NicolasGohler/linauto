@@ -78,5 +78,5 @@ def test_country_guess():
 def test_summarize_location_fields():
     out = ps.summarize({"location": "Berlin, Germany", "top_card_found": True})
     assert out["location"] == "Berlin, Germany" and out["country_guess"] == "Germany"
-    assert out["top_card_found"] is True and out["v"] == 2
+    assert out["top_card_found"] is True and out["v"] == ps.SIGNALS_VERSION
     assert ps.summarize({})["location"] is None

@@ -17,7 +17,7 @@ from playwright.async_api import Page
 
 logger = structlog.get_logger()
 
-SIGNALS_VERSION = 2  # v2: degree scoped to the top card, location added
+SIGNALS_VERSION = 3  # v2: degree scoped to the top card + location; v3: top-card fallbacks + layout probe
 
 _JS = r"""
 () => {
@@ -34,16 +34,48 @@ _JS = r"""
   }
   out.sections = Object.keys(sections).slice(0, 25);
 
-  // Top card: the section holding the profile name. Degree and location are
-  // read only from here; sidebar cards ("People also viewed", Premium upsells)
-  // carry their own "1st"/"2nd" badges further down the page.
+  // Top card: the block holding the profile name, Contact info link and the
+  // Connect / Message / More buttons. Degree and location are read only from
+  // here; sidebar cards ("People also viewed", Premium upsells) carry their own
+  // "1st"/"2nd" badges further down the page.
+  const climb = (el, n) => {
+    let cur = el;
+    for (let i = 0; i < n && cur.parentElement && cur.parentElement !== main; i++) cur = cur.parentElement;
+    return cur;
+  };
+  const anchorOf = el => el.closest('section') || climb(el, 6);
+  let top = null; let method = null;
   const h1 = main.querySelector('h1');
-  let top = h1 ? h1.closest('section') : null;
-  if (!top && h1) {
-    top = h1;
-    for (let i = 0; i < 5 && top.parentElement && top.parentElement !== main; i++) top = top.parentElement;
+  if (h1) { top = anchorOf(h1); method = 'h1'; }
+  if (!top) {
+    const ci = main.querySelector('a[href*="contact-info"], a[id*="contact-info"]');
+    if (ci) { top = anchorOf(ci); method = 'contact_info'; }
+  }
+  if (!top) {
+    const btn = Array.from(main.querySelectorAll('button, a')).find(b => {
+      if (b.closest('aside')) return false;  // sidebar cards have their own buttons
+      const label = (b.getAttribute('aria-label') || '').trim();
+      return /^(Connect|Message|Follow|Pending|More)$/i.test(txt(b))
+          || /^Invite .+ to connect$/i.test(label) || /^Pending, click to withdraw/i.test(label);
+    });
+    if (btn) { top = anchorOf(btn); method = 'action_button'; }
   }
   out.top_card_found = !!top;
+  out.top_card_method = method;
+
+  // Layout probe (counts and tag names only), so a future miss can be diagnosed
+  // from the logged event instead of another profile visit.
+  const firstHeading = main.querySelector('h1, h2, h3');
+  out.layout = {
+    has_main: !!document.querySelector('main'),
+    h1_total: document.querySelectorAll('h1').length,
+    h1_in_main: main.querySelectorAll('h1').length,
+    first_heading_tag: firstHeading ? firstHeading.tagName.toLowerCase() : null,
+    sections_in_main: main.querySelectorAll('section').length,
+    contact_info_link: !!main.querySelector('a[href*="contact-info"], a[id*="contact-info"]'),
+    top_card_tag: top ? top.tagName.toLowerCase() : null,
+    top_card_text_len: top ? txt(top).length : null,
+  };
 
   // Degree: standalone "1st" / "2nd" / "3rd" / "3rd+" label in the top card only.
   out.degree = null;
@@ -246,6 +278,8 @@ def summarize(raw: dict) -> dict:
         "v": SIGNALS_VERSION,
         "degree": raw.get("degree"),
         "top_card_found": raw.get("top_card_found"),
+        "top_card_method": raw.get("top_card_method"),
+        "layout": raw.get("layout"),
         "location": raw.get("location"),
         "country_guess": _country_guess(raw.get("location")),
         "mutual_connections": _mutual_count(raw.get("mutual_text")),
