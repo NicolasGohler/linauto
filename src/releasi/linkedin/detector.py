@@ -15,6 +15,22 @@ from releasi.linkedin.selectors import (
 
 logger = structlog.get_logger()
 
+# True when the element is rendered on screen: real size, intersects the
+# viewport, and neither it nor an ancestor is hidden or fully transparent.
+_ON_SCREEN_JS = """(el) => {
+  const r = el.getBoundingClientRect();
+  if (r.width < 2 || r.height < 2) return false;
+  const vw = window.innerWidth || document.documentElement.clientWidth;
+  const vh = window.innerHeight || document.documentElement.clientHeight;
+  if (r.right <= 0 || r.bottom <= 0 || r.left >= vw || r.top >= vh) return false;
+  for (let n = el; n && n.nodeType === 1; n = n.parentElement) {
+    const cs = window.getComputedStyle(n);
+    if (cs.display === 'none' || cs.visibility === 'hidden' || cs.visibility === 'collapse') return false;
+    if (parseFloat(cs.opacity) === 0) return false;
+  }
+  return true;
+}"""
+
 
 class DetectionType(str, enum.Enum):
     NONE = "none"
@@ -63,6 +79,30 @@ class LimitDetector:
                 continue
         return False
 
+    async def _visible_captcha_selector(self, page: Page) -> Optional[str]:
+        """Return the first CAPTCHA selector with an element actually on screen.
+
+        LinkedIn's messaging page keeps a background challenge iframe in the
+        DOM (hidden or parked off-screen) on every load, so a bare element count
+        flagged a CAPTCHA after every follow-up message. A real challenge is
+        rendered: non-zero size, inside the viewport, not hidden or transparent.
+        Fails open (returns None) if the page can't be evaluated.
+        """
+        for selector in CAPTCHA_INDICATORS:
+            try:
+                locator = page.locator(selector)
+                count = await locator.count()
+                if count == 0:
+                    continue
+                for i in range(count):
+                    on_screen = await locator.nth(i).evaluate(_ON_SCREEN_JS)
+                    if on_screen:
+                        return selector
+                logger.debug("detector.captcha_hidden_match", selector=selector, count=count)
+            except Exception:
+                continue
+        return None
+
     async def check_after_action(self, page: Page) -> DetectionResult:
         """Run all detection checks. Call after every LinkedIn action."""
         # Check session first (cheapest check)
@@ -74,8 +114,9 @@ class LimitDetector:
             )
 
         # Check for CAPTCHA
-        if await self._try_selectors(page, CAPTCHA_INDICATORS):
-            logger.warning("detector.captcha_detected")
+        captcha_selector = await self._visible_captcha_selector(page)
+        if captcha_selector:
+            logger.warning("detector.captcha_detected", selector=captcha_selector, url=page.url)
             return DetectionResult(
                 detected=DetectionType.CAPTCHA,
                 details="CAPTCHA challenge detected",
@@ -103,7 +144,7 @@ class LimitDetector:
         return await self._try_selectors(page, WEEKLY_LIMIT_BANNERS)
 
     async def is_captcha_present(self, page: Page) -> bool:
-        return await self._try_selectors(page, CAPTCHA_INDICATORS)
+        return await self._visible_captcha_selector(page) is not None
 
     def _is_session_valid(self, page: Page) -> bool:
         url = page.url
