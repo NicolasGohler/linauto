@@ -43,6 +43,20 @@ async def _enrich_campaign(
             pending_count = out.status_counts.get("pending", 0) if out.status_counts else 0
             remaining_budget = max(0, account.daily_limit - sent_today)
             out.estimated_remaining_today = min(pending_count, remaining_budget)
+    if campaign.send_timezone and campaign.send_start_hour is not None and campaign.send_end_hour is not None:
+        from datetime import datetime as _dt
+        from releasi.config import get_settings as _gs
+        from releasi.scheduler import pacing as _pacing
+        try:
+            w = _pacing.campaign_window(
+                campaign.account_id, campaign.id, campaign.send_timezone,
+                campaign.send_start_hour, campaign.send_end_hour, _dt.utcnow(),
+                _gs().work_days, bool(campaign.weekend_enabled),
+            )
+        except Exception:
+            w = None
+        if w:
+            out.send_window_today_start, out.send_window_today_end = w
     # Add assigned lead lists
     links = await repo.get_campaign_lists(campaign.id, include_archived=include_archived)
     assigned = []
@@ -124,6 +138,19 @@ async def update_campaign(
     if not campaign:
         raise HTTPException(status_code=404, detail="Campaign not found")
     updates = body.model_dump(exclude_unset=True)
+    window_keys = ("send_timezone", "send_start_hour", "send_end_hour")
+    if any(k in updates for k in window_keys):
+        merged = {k: updates.get(k, getattr(campaign, k)) for k in window_keys}
+        if any(v is not None for v in merged.values()):
+            if any(v is None for v in merged.values()):
+                raise HTTPException(status_code=422, detail="Set send_timezone, send_start_hour and send_end_hour together (or clear all three).")
+            try:
+                from zoneinfo import ZoneInfo
+                ZoneInfo(merged["send_timezone"])
+            except Exception:
+                raise HTTPException(status_code=422, detail=f"Unknown timezone: {merged['send_timezone']}")
+            if merged["send_start_hour"] >= merged["send_end_hour"]:
+                raise HTTPException(status_code=422, detail="send_start_hour must be before send_end_hour.")
     # Leaving sample mode (0 -> no limit) releases every follow-up that piled
     # up while paused. Re-spread them over the next few hours so they don't
     # all go out in one dispatcher cycle.
@@ -157,7 +184,14 @@ async def activate_campaign(campaign_id: str, repo: Repository = Depends(get_rep
     # Trigger a fresh plan on resume so leads are scheduled immediately
     # rather than waiting until 06:00 the next morning.
     account = await repo.get_account(campaign.account_id)
-    if account and not (account.paused_until and account.paused_until > _datetime.utcnow()):
+    # Pre-scheduling slots is a planned-mode feature. Continuous accounts pick
+    # PENDING leads live (inside the campaign or account window), so planning
+    # here would only flip leads to SCHEDULED on the account's hours.
+    if (
+        account
+        and account.dispatch_mode == "planned"
+        and not (account.paused_until and account.paused_until > _datetime.utcnow())
+    ):
         # Reset any stale scheduled leads back to pending first
         await repo.reset_stale_scheduled_leads(campaign.id)
 

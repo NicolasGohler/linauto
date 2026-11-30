@@ -519,6 +519,58 @@ def _continuous_window(account):
     )
 
 
+def _campaign_has_window(campaign) -> bool:
+    return bool(
+        campaign is not None
+        and getattr(campaign, "send_timezone", None)
+        and getattr(campaign, "send_start_hour", None) is not None
+        and getattr(campaign, "send_end_hour", None) is not None
+    )
+
+
+def _send_window(account, campaign, now: datetime):
+    """Today's (start, end) naive UTC for sending this campaign's actions.
+
+    Campaigns with their own hours (send_timezone/start/end) use those, on work
+    days only unless weekend_enabled; None = not a send day. Every other
+    campaign follows the account's work window, as before.
+    """
+    if not _campaign_has_window(campaign):
+        return _continuous_window(account)
+    from releasi.scheduler import pacing
+
+    try:
+        return pacing.campaign_window(
+            account.id, campaign.id, campaign.send_timezone,
+            campaign.send_start_hour, campaign.send_end_hour, now,
+            get_settings().work_days, bool(campaign.weekend_enabled),
+        )
+    except Exception as e:  # bad timezone: fail closed, never send off-hours
+        logger.warning("campaign_window.invalid", campaign=campaign.name, error=str(e)[:200])
+        return None
+
+
+def _campaign_open(account, campaign, now: datetime) -> bool:
+    window = _send_window(account, campaign, now)
+    return bool(window) and window[0] <= now < window[1]
+
+
+def _account_send_window(account, campaigns, now: datetime):
+    """Span of today's send windows across the account's active campaigns.
+
+    The pacing curve spreads the account's daily limit over this span; each
+    session then only takes leads from campaigns whose own window is open.
+    With no campaign-level windows this is exactly the account window. None
+    when every active campaign is closed today.
+    """
+    if not campaigns:
+        return _continuous_window(account)
+    windows = [w for w in (_send_window(account, c, now) for c in campaigns) if w]
+    if not windows:
+        return None
+    return min(w[0] for w in windows), max(w[1] for w in windows)
+
+
 async def _dispatch_continuous(
     account,
     repo: "Repository",
@@ -549,6 +601,8 @@ async def _dispatch_continuous(
     for campaign in campaigns:
         if stop_account or remaining_batch <= 0:
             break
+        if not _campaign_open(account, campaign, datetime.utcnow()):
+            continue  # outside this campaign's own send window
 
         # Phase 2 read cutover: use CampaignLeadAssignment as source of truth.
         pending = list(await repo.get_pending_leads_via_assignments(campaign.id, limit=remaining_batch * 4))
@@ -1092,7 +1146,10 @@ async def dispatch():
                 from releasi.scheduler import pacing
 
                 _settings = get_settings()
-                _window = _continuous_window(account)
+                _window = _account_send_window(account, await repo.get_active_campaigns(account.id), now)
+                if _window is None:
+                    logger.debug("dispatch.pacing_wait", account=account.name, reason="no_send_day")
+                    continue
                 _sent_now = await repo.get_daily_requests_sent(account.id)
                 _last_send = await repo.get_last_connection_request_at(account.id)
                 # A session that sent nothing (errors, no pending) still counts for the
@@ -1175,6 +1232,8 @@ async def dispatch():
                 # Continuous: look for any PENDING leads.
                 # Phase 2 read cutover: use CampaignLeadAssignment as source of truth.
                 for _c in campaigns_preview:
+                    if not _campaign_open(account, _c, now):
+                        continue
                     _pending_check = await repo.get_pending_leads_via_assignments(_c.id, limit=1)
                     if _pending_check:
                         any_due = True
@@ -1329,7 +1388,9 @@ async def pacing_watchdog():
             if account.dispatch_mode == "planned":
                 continue
             local_date = _acct_local_now(account).date()
-            window = _continuous_window(account)
+            window = _account_send_window(account, await repo.get_active_campaigns(account.id), now)
+            if window is None:
+                continue  # every active campaign is closed today (e.g. weekday-only window)
             work_start, work_end = window
             sent = await repo.get_daily_requests_sent(account.id)
             limit = account.daily_limit
@@ -1785,15 +1846,19 @@ async def dispatch_followups():
             # (same window as connection requests). Before 2026-11-28 there was
             # no window, and the cap reset at UTC midnight, so everything held
             # back during the day went out in one burst at ~7 PM Toronto.
-            window_start, window_end = _continuous_window(account)
-            if not (window_start <= now < window_end):
+            # Campaigns with their own send hours (e.g. Europe/Paris 12-18) only
+            # send follow-ups inside those hours; the rest use the account window.
+            span = _account_send_window(account, campaigns, now)
+            campaigns = [c for c in campaigns if _campaign_open(account, c, now)]
+            if span is None or not campaigns:
                 logger.debug(
                     "followup.outside_window",
                     account=account.name,
-                    window_start=str(window_start),
-                    window_end=str(window_end),
+                    window_start=str(span[0]) if span else None,
+                    window_end=str(span[1]) if span else None,
                 )
                 continue
+            window_end = span[1]
 
             sent_today = await repo.get_distinct_message_recipients_today(
                 account.id, day_start=_acct_day_start_utc(account)

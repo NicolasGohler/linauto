@@ -70,6 +70,38 @@ def work_window(
     )
 
 
+# A campaign's own window stays inside the hours that were picked for it: it
+# may open up to 30 min late and close up to 30 min early, never outside.
+CAMPAIGN_START_VARIATION = (0, 30)
+CAMPAIGN_END_VARIATION = (-30, 0)
+
+
+def campaign_window(
+    account_id: str,
+    campaign_id: str,
+    tz_name: str,
+    start_hour: int,
+    end_hour: int,
+    now_utc: datetime,
+    work_days,
+    weekend_enabled: bool,
+) -> Optional[Tuple[datetime, datetime]]:
+    """Today's send window for a campaign with its own hours, as naive UTC.
+
+    "Today" is the campaign's local date at now_utc. Returns None when that
+    local day is not a send day (weekend without weekend_enabled). Raises on an
+    unknown timezone so the caller can fail closed.
+    """
+    tz = ZoneInfo(tz_name)
+    local_date = now_utc.replace(tzinfo=_tz.utc).astimezone(tz).date()
+    if not weekend_enabled and local_date.weekday() not in set(work_days):
+        return None
+    return work_window(
+        f"{account_id}:{campaign_id}", local_date, tz_name, start_hour, end_hour,
+        CAMPAIGN_START_VARIATION, CAMPAIGN_END_VARIATION,
+    )
+
+
 def decide(
     now: datetime,
     window: Tuple[datetime, datetime],

@@ -125,6 +125,13 @@ class CampaignOut(BaseModel):
     followup_step2_delay_hours: float = 0.0
     followup_sample_remaining: Optional[int] = None
     weekend_enabled: bool = False
+    send_timezone: Optional[str] = None
+    send_start_hour: Optional[int] = None
+    send_end_hour: Optional[int] = None
+    # Today's window for a campaign with its own hours (naive UTC); both null
+    # when the campaign follows the account window or today is not a send day.
+    send_window_today_start: Optional[datetime] = None
+    send_window_today_end: Optional[datetime] = None
     filter_no_photo: bool
     filter_min_connections: Optional[int] = None
     filter_exclude_open_to_work: bool = False
@@ -177,6 +184,10 @@ class CampaignUpdate(BaseModel):
     followup_step2_delay_hours: Optional[float] = Field(default=None, ge=0, le=72)
     followup_sample_remaining: Optional[int] = Field(default=None, ge=0, le=1000)
     weekend_enabled: Optional[bool] = None
+    # Campaign send window; all three set = own window, all three null = account window.
+    send_timezone: Optional[str] = None
+    send_start_hour: Optional[int] = Field(default=None, ge=0, le=23)
+    send_end_hour: Optional[int] = Field(default=None, ge=1, le=23)
     filter_no_photo: Optional[bool] = None
     filter_min_connections: Optional[int] = None
     filter_exclude_open_to_work: Optional[bool] = None

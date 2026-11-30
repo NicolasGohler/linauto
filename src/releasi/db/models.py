@@ -174,6 +174,13 @@ class Campaign(Base):
     # Slack is pinged once the last sample sequence completes.
     followup_sample_remaining: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     weekend_enabled: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Optional campaign send window (migration 045). When all three are set,
+    # connection requests and follow-ups for this campaign only go out between
+    # send_start_hour and send_end_hour in send_timezone, on work days unless
+    # weekend_enabled. NULL = follow the account's work window (legacy).
+    send_timezone: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
+    send_start_hour: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    send_end_hour: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     filter_no_photo: Mapped[bool] = mapped_column(Boolean, default=False)
     filter_min_connections: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     filter_exclude_open_to_work: Mapped[bool] = mapped_column(Boolean, default=False)
