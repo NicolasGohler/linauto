@@ -50,7 +50,8 @@ def norm_domain(value: Optional[str]) -> str:
 
 
 def norm_url(url: Optional[str]) -> str:
-    u = (url or "").strip().lower().split("?")[0].rstrip("/")
+    from urllib.parse import unquote
+    u = unquote(url or "").strip().lower().split("?")[0].rstrip("/")
     return re.sub(r"^https?://(www\.)?", "", u)
 
 

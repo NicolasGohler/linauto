@@ -6,6 +6,7 @@ import re
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Optional
+from urllib.parse import unquote
 
 import structlog
 
@@ -15,8 +16,12 @@ logger = structlog.get_logger()
 
 # Regex to find LinkedIn profile URLs anywhere in a string
 # Handles: https://linkedin.com/in/slug, www.linkedin.com/in/slug, linkedin.com/in/slug
+# The slug runs to the next "/", "?", "#", whitespace or cell punctuation, so
+# accented vanity names (sébastien-gachen, or s%C3%A9bastien-gachen before
+# decoding) are kept whole. A narrower [\w-]+ stopped at "%" and stored "/in/s".
 _LINKEDIN_URL_RE = re.compile(
-    r'(?:https?://)?(?:www\.)?linkedin\.com/in/([\w-]+)/?(?:\?[^\s]*)?'
+    r'(?:https?://)?(?:www\.)?linkedin\.com/in/([^/?#\s"\'<>,;|]+)/?(?:\?[^\s]*)?',
+    re.IGNORECASE,
 )
 
 # Regex to extract Twitter/X username from a URL or bare handle
@@ -211,12 +216,31 @@ def normalize_linkedin_url(url: str) -> Optional[str]:
     """
     Normalize a LinkedIn URL to canonical form.
     Returns None if the input is not a valid LinkedIn profile URL.
+
+    Canonical form: https://www.linkedin.com/in/<slug>, slug percent-decoded
+    and lowercased (e.g. /in/sébastien-gachen). Import, lookup and dedup all go
+    through here, so an encoded and a decoded copy of a URL map to one lead.
     """
-    match = _LINKEDIN_URL_RE.search(url)
+    if not url:
+        return None
+    match = _LINKEDIN_URL_RE.search(unquote(str(url).strip()))
     if not match:
         return None
-    slug = match.group(1).lower()
+    slug = match.group(1).strip().lower()
+    if not re.search(r"\w", slug):
+        return None
     return f"https://www.linkedin.com/in/{slug}"
+
+
+def linkedin_slug_key(url: Optional[str]) -> str:
+    """'/in/<slug>' comparison key for any profile URL variant ('' if none).
+
+    Decodes and lowercases, so a page href (/in/s%C3%A9bastien-gachen) matches
+    the stored canonical URL (/in/sébastien-gachen).
+    """
+    m = re.search(r"/in/([^/?#\s]+)", unquote(url or ""))
+    slug = m.group(1).strip().lower() if m else ""
+    return f"/in/{slug}" if re.search(r"\w", slug) else ""
 
 
 def _detect_url_column(headers: list, first_row: dict) -> Optional[str]:

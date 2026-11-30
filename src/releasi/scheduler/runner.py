@@ -257,12 +257,8 @@ import re as _re
 
 def _normalize_li_url(url: Optional[str]) -> str:
     """Extract '/in/slug' from any LinkedIn profile URL variant for comparison."""
-    if not url:
-        return ""
-    m = _re.search(r'/in/([^/?#\s]+)', url)
-    if m:
-        return f"/in/{m.group(1).rstrip('/')}"
-    return ""
+    from releasi.campaign.importer import linkedin_slug_key
+    return linkedin_slug_key(url)
 
 
 # Keep-alive activity rotation: (name, url) pairs with selection weights

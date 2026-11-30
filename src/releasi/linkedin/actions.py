@@ -1558,8 +1558,9 @@ class LinkedInActions:
         Returns RecentConnectionsSnapshot with slugs of recent connections.
         """
         def _norm(url: str) -> Optional[str]:
-            m = re.search(r'/in/([^/?#\s]+)', url)
-            return f"/in/{m.group(1).rstrip('/')}" if m else None
+            # Same key as the stored lead URL: decoded + lowercased slug.
+            from releasi.campaign.importer import linkedin_slug_key
+            return linkedin_slug_key(url) or None
 
         try:
             nav = await self.navigator.go_to_connections()
@@ -1741,8 +1742,8 @@ class LinkedInActions:
         import re as _re
 
         def _norm(url: str) -> str:
-            m = _re.search(r'/in/([^/?#\s]+)', url)
-            return f"/in/{m.group(1).rstrip('/')}" if m else ""
+            from releasi.campaign.importer import linkedin_slug_key
+            return linkedin_slug_key(url)
 
         def _extract_slugs_js_sync(raw_urls: list) -> set:
             return {n for u in raw_urls if (n := _norm(u))}
