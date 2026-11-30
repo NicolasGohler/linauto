@@ -593,7 +593,7 @@ async def _dispatch_continuous(
     if batch_size <= 0:
         return 0
 
-    campaigns = await repo.get_active_campaigns(account.id)
+    campaigns = await repo.get_invite_campaigns(account.id)
     total_sent = 0
     remaining_batch = batch_size
     stop_account = False
@@ -754,7 +754,7 @@ async def _dispatch_planned(
     """
     from releasi.campaign.executor import CampaignExecutor
 
-    campaigns = await repo.get_active_campaigns(account.id)
+    campaigns = await repo.get_invite_campaigns(account.id)
     for campaign in campaigns:
         due_leads = list(await repo.get_scheduled_leads(campaign.id, before=now))
         if not due_leads:
@@ -1007,7 +1007,7 @@ async def daily_planning_sweep():
             acct_now_aware = _acct_local_now(account)
             acct_today = acct_now_aware.date()
 
-            campaigns = await repo.get_active_campaigns(account.id)
+            campaigns = await repo.get_invite_campaigns(account.id)
             for campaign in campaigns:
                 now = datetime.utcnow()
 
@@ -1146,7 +1146,7 @@ async def dispatch():
                 from releasi.scheduler import pacing
 
                 _settings = get_settings()
-                _window = _account_send_window(account, await repo.get_active_campaigns(account.id), now)
+                _window = _account_send_window(account, await repo.get_invite_campaigns(account.id), now)
                 if _window is None:
                     logger.debug("dispatch.pacing_wait", account=account.name, reason="no_send_day")
                     continue
@@ -1212,7 +1212,7 @@ async def dispatch():
                 continue
 
             # Quick DB pre-check: skip browser entirely if no work to do.
-            campaigns_preview = await repo.get_active_campaigns(account.id)
+            campaigns_preview = await repo.get_invite_campaigns(account.id)
 
             # For continuous accounts, reset any stale scheduled leads back to
             # pending here since the planner (which normally does this) skips them.
@@ -1388,7 +1388,7 @@ async def pacing_watchdog():
             if account.dispatch_mode == "planned":
                 continue
             local_date = _acct_local_now(account).date()
-            window = _account_send_window(account, await repo.get_active_campaigns(account.id), now)
+            window = _account_send_window(account, await repo.get_invite_campaigns(account.id), now)
             if window is None:
                 continue  # every active campaign is closed today (e.g. weekday-only window)
             work_start, work_end = window
@@ -1422,7 +1422,7 @@ async def pacing_watchdog():
                     )
                 if sent < limit:
                     has_pending = False
-                    for c in await repo.get_active_campaigns(account.id):
+                    for c in await repo.get_invite_campaigns(account.id):
                         if await repo.get_pending_leads_via_assignments(c.id, limit=1):
                             has_pending = True
                             break

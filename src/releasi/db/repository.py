@@ -1216,6 +1216,15 @@ class Repository:
         )
         return result.scalars().all()
 
+    async def get_invite_campaigns(self, account_id: str) -> Sequence[Campaign]:
+        """Active campaigns that may send connection requests.
+
+        Same as get_active_campaigns minus campaigns with "pause invites only"
+        on (connections_paused): those still get acceptances and follow-ups.
+        """
+        return [c for c in await self.get_active_campaigns(account_id)
+                if not getattr(c, "connections_paused", False)]
+
     async def get_operational_campaigns(self, account_id: str) -> Sequence[Campaign]:
         """Get all non-archived campaigns (active + paused) for an account.
 

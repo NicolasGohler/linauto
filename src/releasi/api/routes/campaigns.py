@@ -190,6 +190,7 @@ async def activate_campaign(campaign_id: str, repo: Repository = Depends(get_rep
     if (
         account
         and account.dispatch_mode == "planned"
+        and not campaign.connections_paused
         and not (account.paused_until and account.paused_until > _datetime.utcnow())
     ):
         # Reset any stale scheduled leads back to pending first

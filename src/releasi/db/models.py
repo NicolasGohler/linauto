@@ -181,6 +181,9 @@ class Campaign(Base):
     send_timezone: Mapped[Optional[str]] = mapped_column(String(64), nullable=True)
     send_start_hour: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     send_end_hour: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # "Pause invites only" (migration 046): the campaign stays ACTIVE, so
+    # acceptances and follow-ups keep going, but no new connection requests go out.
+    connections_paused: Mapped[bool] = mapped_column(Boolean, default=False)
     filter_no_photo: Mapped[bool] = mapped_column(Boolean, default=False)
     filter_min_connections: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     filter_exclude_open_to_work: Mapped[bool] = mapped_column(Boolean, default=False)

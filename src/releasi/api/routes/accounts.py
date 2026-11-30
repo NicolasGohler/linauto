@@ -894,7 +894,7 @@ async def replan_account(
     if account.dispatch_mode == "continuous":
         return {"ok": True, "scheduled": 0, "mode": "continuous"}
 
-    campaigns = await repo.get_active_campaigns(account.id)
+    campaigns = await repo.get_invite_campaigns(account.id)
     total_scheduled = 0
 
     for campaign in campaigns:

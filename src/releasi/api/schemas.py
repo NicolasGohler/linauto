@@ -128,6 +128,7 @@ class CampaignOut(BaseModel):
     send_timezone: Optional[str] = None
     send_start_hour: Optional[int] = None
     send_end_hour: Optional[int] = None
+    connections_paused: bool = False
     # Today's window for a campaign with its own hours (naive UTC); both null
     # when the campaign follows the account window or today is not a send day.
     send_window_today_start: Optional[datetime] = None
@@ -188,6 +189,8 @@ class CampaignUpdate(BaseModel):
     send_timezone: Optional[str] = None
     send_start_hour: Optional[int] = Field(default=None, ge=0, le=23)
     send_end_hour: Optional[int] = Field(default=None, ge=1, le=23)
+    # "Pause invites only": stop connection requests, keep follow-ups running.
+    connections_paused: Optional[bool] = None
     filter_no_photo: Optional[bool] = None
     filter_min_connections: Optional[int] = None
     filter_exclude_open_to_work: Optional[bool] = None
