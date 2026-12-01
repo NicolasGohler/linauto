@@ -187,6 +187,11 @@ class Campaign(Base):
     filter_no_photo: Mapped[bool] = mapped_column(Boolean, default=False)
     filter_min_connections: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
     filter_exclude_open_to_work: Mapped[bool] = mapped_column(Boolean, default=False)
+    # Skip leads with no visible post/comment in this many days (migration 047). NULL = off.
+    filter_max_inactive_days: Mapped[Optional[int]] = mapped_column(Integer, nullable=True)
+    # Follow-up dispatch order across an account's campaigns (higher first) when
+    # they share the daily message cap (migration 047).
+    followup_priority: Mapped[int] = mapped_column(Integer, default=0)
     csv_filename: Mapped[Optional[str]] = mapped_column(String(255), nullable=True)
     total_leads: Mapped[int] = mapped_column(Integer, default=0)
     archived: Mapped[bool] = mapped_column(Boolean, default=False)

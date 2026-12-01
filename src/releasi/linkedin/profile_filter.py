@@ -1,6 +1,7 @@
 """Live profile filtering: skip profiles that don't meet quality criteria."""
 from __future__ import annotations
 
+import asyncio
 import re
 from dataclasses import dataclass
 from typing import Optional
@@ -19,10 +20,38 @@ class ProfileFilters:
     no_photo: bool = False
     min_connections: Optional[int] = None
     exclude_open_to_work: bool = False
+    # Skip profiles whose newest visible post/comment is older than this many
+    # days, or that show no dated activity at all. None = off.
+    max_inactive_days: Optional[int] = None
 
     @property
     def any_enabled(self) -> bool:
-        return self.no_photo or self.min_connections is not None or self.exclude_open_to_work
+        return (self.no_photo or self.min_connections is not None
+                or self.exclude_open_to_work or self.max_inactive_days is not None)
+
+
+def inactivity_skip(signals: Optional[dict], max_days: int) -> Optional[str]:
+    """Pure decision for the activity filter. Returns a short detail string
+    ("Nd" or "none") when the profile should be skipped, else None.
+
+    Fails open when the Activity card wasn't read at all (no signals, or no
+    Activity section on the page): that's a rendering gap, not inactivity.
+    """
+    if not signals or not signals.get("activity_section"):
+        return None
+    newest = signals.get("activity_newest_days")
+    if newest is not None:
+        return f"{int(newest)}d" if newest > max_days else None
+    # Activity card present but no dated post/comment in it ("hasn't posted
+    # yet", or only undated items): treated as inactive.
+    return "none"
+
+
+def _activity_settled(signals: Optional[dict]) -> bool:
+    """True once the Activity card has rendered something we can judge."""
+    if not signals or not signals.get("activity_section"):
+        return False
+    return bool(signals.get("activity_newest_days") is not None or signals.get("activity_empty_text"))
 
 
 class ProfileFilter:
@@ -53,7 +82,39 @@ class ProfileFilter:
             logger.info("profile_filter.open_to_work")
             return "filter_open_to_work"
 
+        if filters.max_inactive_days is not None:
+            signals = await self._read_activity(page)
+            detail = inactivity_skip(signals, filters.max_inactive_days)
+            logger.info(
+                "profile_filter.activity",
+                newest_days=(signals or {}).get("activity_newest_days"),
+                section=(signals or {}).get("activity_section"),
+                items=(signals or {}).get("activity_items_seen"),
+                max_days=filters.max_inactive_days,
+                skip=detail,
+            )
+            if detail:
+                return "filter_inactive"
+
         return None
+
+    async def _read_activity(self, page: Page, attempts: int = 4, gap_s: float = 1.0) -> Optional[dict]:
+        """Read the Activity card from the already-loaded profile (one DOM read,
+        no navigation or scrolling). Re-reads a few times while the card is
+        still rendering so a slow load isn't mistaken for inactivity."""
+        from releasi.linkedin import profile_signals
+        signals = None
+        for i in range(attempts):
+            try:
+                raw = await asyncio.wait_for(page.evaluate(profile_signals._JS), timeout=3.0)
+                signals = profile_signals.summarize(raw or {})
+            except Exception as e:
+                logger.debug("profile_filter.activity_read_failed", error=str(e)[:200])
+            if _activity_settled(signals):
+                break
+            if i < attempts - 1:
+                await asyncio.sleep(gap_s)
+        return signals
 
     async def _has_photo(self, page: Page) -> bool:
         """Check whether the profile has a real photo (not a placeholder)."""

@@ -136,6 +136,8 @@ class CampaignOut(BaseModel):
     filter_no_photo: bool
     filter_min_connections: Optional[int] = None
     filter_exclude_open_to_work: bool = False
+    filter_max_inactive_days: Optional[int] = None
+    followup_priority: int = 0
     csv_filename: Optional[str] = None
     total_leads: int
     archived: bool = False
@@ -171,6 +173,7 @@ class CampaignCreate(BaseModel):
     filter_no_photo: bool = False
     filter_min_connections: Optional[int] = None
     filter_exclude_open_to_work: bool = False
+    filter_max_inactive_days: Optional[int] = Field(default=None, ge=1, le=3650)
 
 
 class CampaignUpdate(BaseModel):
@@ -194,6 +197,9 @@ class CampaignUpdate(BaseModel):
     filter_no_photo: Optional[bool] = None
     filter_min_connections: Optional[int] = None
     filter_exclude_open_to_work: Optional[bool] = None
+    # Skip leads with no visible activity in N days; send null to switch off.
+    filter_max_inactive_days: Optional[int] = Field(default=None, ge=1, le=3650)
+    followup_priority: Optional[int] = Field(default=None, ge=-100, le=100)
 
 
 # ── Broadcasts (message-only campaigns) ───────────────────────────────────

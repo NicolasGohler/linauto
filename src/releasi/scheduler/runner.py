@@ -1850,6 +1850,9 @@ async def dispatch_followups():
             # send follow-ups inside those hours; the rest use the account window.
             span = _account_send_window(account, campaigns, now)
             campaigns = [c for c in campaigns if _campaign_open(account, c, now)]
+            # Campaigns share the account's daily message cap; serve the
+            # higher followup_priority first (stable: ties keep their order).
+            campaigns = sorted(campaigns, key=lambda c: -(getattr(c, "followup_priority", 0) or 0))
             if span is None or not campaigns:
                 logger.debug(
                     "followup.outside_window",

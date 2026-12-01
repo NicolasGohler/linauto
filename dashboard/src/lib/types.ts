@@ -72,6 +72,10 @@ export interface Campaign {
   filter_no_photo: boolean;
   filter_min_connections: number | null;
   filter_exclude_open_to_work: boolean;
+  /** Skip leads with no visible post/comment in this many days. null = off. */
+  filter_max_inactive_days: number | null;
+  /** Follow-up order across campaigns sharing the daily message cap (higher first). */
+  followup_priority: number;
   csv_filename: string | null;
   total_leads: number;
   status_counts: Record<string, number> | null;

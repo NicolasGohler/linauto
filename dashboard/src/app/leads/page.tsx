@@ -80,6 +80,7 @@ const SKIP_REASON_OPTIONS = [
   { value: "filter_no_photo", label: "Filter: no photo" },
   { value: "filter_low_connections", label: "Filter: low connections" },
   { value: "filter_open_to_work", label: "Filter: open to work" },
+  { value: "filter_inactive", label: "Filter: inactive" },
   { value: "already_connected", label: "Already connected" },
 ];
 

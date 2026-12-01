@@ -124,6 +124,8 @@ async def create_campaign(body: CampaignCreate, repo: Repository = Depends(get_r
         followup_delay_hours=body.followup_delay_hours,
         filter_no_photo=body.filter_no_photo,
         filter_min_connections=body.filter_min_connections,
+        filter_exclude_open_to_work=body.filter_exclude_open_to_work,
+        filter_max_inactive_days=body.filter_max_inactive_days,
     )
     return await _enrich_campaign(repo, campaign)
 
@@ -138,6 +140,8 @@ async def update_campaign(
     if not campaign:
         raise HTTPException(status_code=404, detail="Campaign not found")
     updates = body.model_dump(exclude_unset=True)
+    if "followup_priority" in updates and updates["followup_priority"] is None:
+        updates.pop("followup_priority")
     window_keys = ("send_timezone", "send_start_hour", "send_end_hour")
     if any(k in updates for k in window_keys):
         merged = {k: updates.get(k, getattr(campaign, k)) for k in window_keys}
@@ -454,6 +458,7 @@ async def clone_campaign(
         filter_no_photo=src.filter_no_photo,
         filter_min_connections=src.filter_min_connections,
         filter_exclude_open_to_work=src.filter_exclude_open_to_work,
+        filter_max_inactive_days=src.filter_max_inactive_days,
     )
 
     # Copy lead list assignments (same lists, no lead state)

@@ -362,6 +362,8 @@ export default function CampaignDetailPage({
   const [editFilterNoPhoto, setEditFilterNoPhoto] = useState(false);
   const [editMinConnections, setEditMinConnections] = useState("");
   const [editExcludeOpenToWork, setEditExcludeOpenToWork] = useState(false);
+  const [editInactiveOn, setEditInactiveOn] = useState(false);
+  const [editInactiveDays, setEditInactiveDays] = useState("90");
   const [editFollowupEnabled, setEditFollowupEnabled] = useState(false);
   const [editFollowupDelayHours, setEditFollowupDelayHours] = useState("");
   const [editFollowupMsg1, setEditFollowupMsg1] = useState("");
@@ -419,6 +421,8 @@ export default function CampaignDetailPage({
     setEditFilterNoPhoto(campaign.filter_no_photo);
     setEditMinConnections(campaign.filter_min_connections != null ? String(campaign.filter_min_connections) : "");
     setEditExcludeOpenToWork(campaign.filter_exclude_open_to_work);
+    setEditInactiveOn(campaign.filter_max_inactive_days != null);
+    setEditInactiveDays(String(campaign.filter_max_inactive_days ?? 90));
     setEditFollowupEnabled(campaign.followup_enabled);
     setEditFollowupDelayHours(String(campaign.followup_delay_hours));
     setEditFollowupMsg1(campaign.followup_message_1 ?? "");
@@ -458,6 +462,8 @@ export default function CampaignDetailPage({
     const minConn = editMinConnections ? Number(editMinConnections) : null;
     if (minConn !== campaign!.filter_min_connections) data.filter_min_connections = minConn;
     if (editExcludeOpenToWork !== campaign!.filter_exclude_open_to_work) data.filter_exclude_open_to_work = editExcludeOpenToWork;
+    const inactiveDays = editInactiveOn ? Math.max(1, Number(editInactiveDays) || 90) : null;
+    if (inactiveDays !== (campaign!.filter_max_inactive_days ?? null)) data.filter_max_inactive_days = inactiveDays;
     if (editFollowupEnabled !== campaign!.followup_enabled) data.followup_enabled = editFollowupEnabled;
     const delayHours = editFollowupDelayHours ? Number(editFollowupDelayHours) : 0;
     if (delayHours !== campaign!.followup_delay_hours) data.followup_delay_hours = delayHours;
@@ -1048,6 +1054,19 @@ export default function CampaignDetailPage({
                           className="h-7 w-20"
                         />
                         connections
+                      </label>
+                      <label className="flex items-center gap-2">
+                        <input type="checkbox" checked={editInactiveOn} onChange={(e) => setEditInactiveOn(e.target.checked)} />
+                        show no post or comment in the last
+                        <Input
+                          type="number"
+                          min="1"
+                          value={editInactiveDays}
+                          onChange={(e) => setEditInactiveDays(e.target.value)}
+                          disabled={!editInactiveOn}
+                          className="h-7 w-20"
+                        />
+                        days
                       </label>
                     </div>
                   </div>

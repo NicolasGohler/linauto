@@ -135,6 +135,7 @@ class CampaignExecutor:
                 no_photo=campaign.filter_no_photo,
                 min_connections=campaign.filter_min_connections,
                 exclude_open_to_work=campaign.filter_exclude_open_to_work,
+                max_inactive_days=getattr(campaign, "filter_max_inactive_days", None),
             )
 
             # Execute
@@ -997,6 +998,7 @@ class CampaignExecutor:
                 no_photo=campaign.filter_no_photo,
                 min_connections=campaign.filter_min_connections,
                 exclude_open_to_work=campaign.filter_exclude_open_to_work,
+                max_inactive_days=getattr(campaign, "filter_max_inactive_days", None),
             )
 
             for i, lead in enumerate(leads):
