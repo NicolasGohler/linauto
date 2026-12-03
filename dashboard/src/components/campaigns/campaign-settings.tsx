@@ -508,7 +508,7 @@ export function CampaignSettings({ campaign }: { campaign: Campaign }) {
 
         {/* ── Right column: what gets sent ── */}
         <div className="space-y-4">
-          <div className="sticky top-[88px] z-10 rounded-[14px] border border-border/80 bg-card/95 backdrop-blur px-4 py-2.5 space-y-1 shadow-soft">
+          <div className="rounded-[14px] border border-border/80 bg-card px-4 py-3 space-y-1.5 shadow-soft">
             <VariableChips
               label={`Insert into ${EDITOR_LABELS[activeEditor]}:`}
               onInsert={insertIntoActiveEditor}
