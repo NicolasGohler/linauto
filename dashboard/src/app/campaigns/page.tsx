@@ -15,6 +15,8 @@ import { AddCard } from "@/components/add-card";
 import { toast } from "sonner";
 import { ResumeCampaignDialog, shouldOfferCatchup } from "@/components/resume-campaign-dialog";
 import type { Campaign } from "@/lib/types";
+import { Timer, UserRound } from "lucide-react";
+import { CampaignStateChips } from "@/components/campaigns/campaign-chips";
 
 function useCountdown(targetIso: string | null) {
   const [remaining, setRemaining] = useState("");
@@ -208,13 +210,23 @@ function CampaignCard({
 
   return (
     <Link href={`/campaigns/${c.id}`}>
-      <Card className="hover:border-muted-foreground/30 transition-colors cursor-pointer">
+      <Card className="h-full py-0 hover:border-muted-foreground/30 hover:shadow-float transition-all cursor-pointer">
         <CardContent className="p-5 space-y-3">
-          <div className="flex items-center justify-between">
-            <h3 className="font-medium truncate">{c.name}</h3>
+          <div className="flex items-start justify-between gap-3">
+            <div className="min-w-0">
+              <h3 className="font-semibold truncate">{c.name}</h3>
+              <p className="mt-0.5 inline-flex items-center gap-1 text-xs text-muted-foreground">
+                <UserRound className="size-3" />
+                {c.account_name ?? "–"}
+              </p>
+            </div>
             <StatusBadge status={c.status} />
           </div>
-          <p className="text-xs text-muted-foreground">{c.account_name ?? "—"}</p>
+          {(c.connections_paused || c.send_timezone || (c.followup_enabled && (c.status_counts?.["followup_scheduled"] ?? 0) > 0)) && (
+            <div className="flex flex-wrap gap-1.5">
+              <CampaignStateChips campaign={c} compact />
+            </div>
+          )}
           {isTimedPause ? (
             <p className="text-xs text-warning">
               Resuming in {countdown}
@@ -269,7 +281,7 @@ function CampaignCard({
                       e.preventDefault();
                       onTimedPause(c.id, 60);
                     }}>
-                      <svg xmlns="http://www.w3.org/2000/svg" width="14" height="14" viewBox="0 0 24 24" fill="none" stroke="currentColor" strokeWidth="2" strokeLinecap="round" strokeLinejoin="round" className="mr-1"><circle cx="12" cy="12" r="10"/><polyline points="12 6 12 12 16 14"/></svg>
+                      <Timer className="size-3.5" />
                       1h
                     </Button>
                   </TooltipTrigger>

@@ -69,6 +69,15 @@ export interface Campaign {
   /** Sample mode: sequences still allowed to start. null = no limit, 0 = paused. */
   followup_sample_remaining: number | null;
   weekend_enabled: boolean;
+  /** Campaign send window. All three set = own window, all null = account window. */
+  send_timezone: string | null;
+  send_start_hour: number | null;
+  send_end_hour: number | null;
+  /** Today's campaign window in naive UTC; null when following the account window. */
+  send_window_today_start: string | null;
+  send_window_today_end: string | null;
+  /** "Pause invites only": no new connection requests, follow-ups keep running. */
+  connections_paused: boolean;
   filter_no_photo: boolean;
   filter_min_connections: number | null;
   filter_exclude_open_to_work: boolean;

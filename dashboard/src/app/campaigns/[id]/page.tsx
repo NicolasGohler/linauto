@@ -1,6 +1,6 @@
 "use client";
 
-import { use, useMemo, useRef, useState } from "react";
+import { use, useState } from "react";
 import { useRouter } from "next/navigation";
 import Link from "next/link";
 import {
@@ -27,38 +27,25 @@ import {
   useCampaignStats,
   useAccount,
   useAccounts,
-  useUpdateCampaign,
-  useActivateCampaign,
-  usePauseCampaign,
-  useResetLeads,
   useLeadLists,
   useAssignListToCampaign,
   useUnassignListFromCampaign,
   useReorderCampaignLists,
-  useArchiveCampaign,
-  useLeads,
   useCloneCampaign,
 } from "@/hooks/use-queries";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
-import { StatusBadge } from "@/components/status-badge";
-import { StatCard } from "@/components/stats/stat-card";
 import { LeadsTable } from "@/components/leads/leads-table";
 import { CSVUpload } from "@/components/leads/csv-upload";
 import { ActivityTimeline } from "@/components/activity-timeline";
-import {
-  MessageTemplateEditor,
-  VariableChips,
-  BlankVariableHint,
-  type MessageTemplateEditorHandle,
-} from "@/components/message-template-editor";
-import { Input } from "@/components/ui/input";
 import { Skeleton } from "@/components/ui/skeleton";
 import { toast } from "sonner";
 import { useQuery } from "@tanstack/react-query";
-import { fetchAccountActivity, replanAccount } from "@/lib/api";
-import { ResumeCampaignDialog, shouldOfferCatchup } from "@/components/resume-campaign-dialog";
+import { fetchAccountActivity } from "@/lib/api";
+import { cn } from "@/lib/utils";
+import { CampaignHeader } from "@/components/campaigns/campaign-header";
+import { CampaignSettings } from "@/components/campaigns/campaign-settings";
 
 type AssignedList = {
   id: string;
@@ -229,33 +216,32 @@ function SortableListRow({
   );
 }
 
-type EditorKey = "conn" | "m1" | "m2" | "m3";
-const EDITOR_LABELS: Record<EditorKey, string> = {
-  conn: "connection note", m1: "message 1", m2: "message 2", m3: "message 3",
-};
-
-function fmtHours(h: number) {
-  return h < 1 ? `${Math.round(h * 60)}m` : `${Math.round(h * 10) / 10}h`;
-}
-
-/** Timeline connector row between sequence steps. */
-function SeqWait({ children }: { children: React.ReactNode }) {
+/** One metric in the summary strip. */
+function Metric({
+  label,
+  value,
+  sub,
+  tone,
+}: {
+  label: string;
+  value: React.ReactNode;
+  sub?: React.ReactNode;
+  tone?: "danger" | "success" | "info";
+}) {
   return (
-    <div className="relative pl-7 py-2 text-xs text-muted-foreground flex flex-wrap items-center gap-2">
-      <span className="absolute left-[7px] top-0 bottom-0 w-px bg-border" />
-      {children}
-    </div>
-  );
-}
-
-/** Numbered sequence step with its message editor. */
-function SeqStep({ n, children }: { n: number; children: React.ReactNode }) {
-  return (
-    <div className="relative pl-7">
-      <span className="absolute left-0 top-0.5 flex h-4 w-4 items-center justify-center rounded-full bg-primary text-primary-foreground text-[10px] font-medium">
-        {n}
-      </span>
-      {children}
+    <div className="min-w-0 px-4 py-3.5 first:pl-5">
+      <p className="truncate text-[11px] font-medium uppercase tracking-wide text-muted-foreground">{label}</p>
+      <p
+        className={cn(
+          "mt-1.5 text-2xl leading-none font-semibold tabular-nums tracking-display",
+          tone === "danger" && "text-danger",
+          tone === "success" && "text-success",
+          tone === "info" && "text-info",
+        )}
+      >
+        {value}
+      </p>
+      {sub && <p className="mt-1 truncate text-[11px] text-muted-foreground">{sub}</p>}
     </div>
   );
 }
@@ -272,19 +258,12 @@ export default function CampaignDetailPage({
   const { data: account } = useAccount(campaign?.account_id ?? "", {
     enabled: !!campaign?.account_id,
   });
-  const activate = useActivateCampaign();
-  const pause = usePauseCampaign();
-  const resetLeads = useResetLeads();
-  const [resumeDialogOpen, setResumeDialogOpen] = useState(false);
-  const updateCampaign = useUpdateCampaign(id);
-  const archiveCampaign = useArchiveCampaign();
   const cloneCampaign = useCloneCampaign();
   const { data: allLists } = useLeadLists();
   const { data: allAccounts } = useAccounts();
   const assign = useAssignListToCampaign();
   const unassign = useUnassignListFromCampaign();
   const reorderLists = useReorderCampaignLists();
-  const { data: leadSample } = useLeads(id, { per_page: 200 });
   const dndSensors = useSensors(
     useSensor(PointerSensor),
     useSensor(KeyboardSensor, { coordinateGetter: sortableKeyboardCoordinates })
@@ -309,79 +288,8 @@ export default function CampaignDetailPage({
   const [cloneName, setCloneName] = useState("");
   const [cloneAccountId, setCloneAccountId] = useState("");
 
-  // Compute per-variable fill rates from the lead sample (0–1).
-  const { fillRates, customVariables, customVariableExamples } = useMemo(() => {
-    // Score only leads that can still be messaged; skipped/removed/invalid
-    // rows from old imports would drag the % down for no reason.
-    const DEAD = new Set(["skipped", "removed", "invalid", "error", "withdrawn"]);
-    const all = leadSample?.items ?? [];
-    const live = all.filter((l) => !DEAD.has(String(l.status).toLowerCase()));
-    const leads = live.length > 0 ? live : all;
-    if (leads.length === 0) return { fillRates: undefined, customVariables: [] as string[] };
-    const total = leads.length;
-    const FIELD_MAP: Record<string, "first_name" | "last_name" | "company" | "title"> = {
-      first_name: "first_name",
-      firstname:  "first_name",
-      last_name:  "last_name",
-      lastname:   "last_name",
-      company:    "company",
-      title:      "title",
-    };
-    const rates: Record<string, number> = {};
-    for (const [token, field] of Object.entries(FIELD_MAP)) {
-      const filled = leads.filter(l => l[field] != null && l[field] !== "").length;
-      rates[token] = filled / total;
-    }
-    // extra_data keys
-    const extraKeys = new Set<string>();
-    for (const lead of leads) {
-      if (lead.extra_data) {
-        for (const k of Object.keys(lead.extra_data)) extraKeys.add(k.toLowerCase());
-      }
-    }
-    for (const key of extraKeys) {
-      const filled = leads.filter(l =>
-        l.extra_data && key in l.extra_data &&
-        l.extra_data[key] != null && l.extra_data[key] !== ""
-      ).length;
-      rates[key] = filled / total;
-    }
-    const standardTokens = new Set(Object.keys(FIELD_MAP));
-    const examples: Record<string, string> = {};
-    for (const key of extraKeys) {
-      const lead = leads.find(l => l.extra_data && l.extra_data[key] != null && l.extra_data[key] !== "");
-      if (lead?.extra_data) examples[key] = String(lead.extra_data[key]);
-    }
-    return { fillRates: rates, customVariables: [...extraKeys].filter(k => !standardTokens.has(k)), customVariableExamples: examples };
-  }, [leadSample]);
-
   const [showDoneLists, setShowDoneLists] = useState(false);
   const [selectedList, setSelectedList] = useState("");
-  const [editName, setEditName] = useState("");
-  const [editConnMsg, setEditConnMsg] = useState("");
-  const [editFilterNoPhoto, setEditFilterNoPhoto] = useState(false);
-  const [editMinConnections, setEditMinConnections] = useState("");
-  const [editExcludeOpenToWork, setEditExcludeOpenToWork] = useState(false);
-  const [editInactiveOn, setEditInactiveOn] = useState(false);
-  const [editInactiveDays, setEditInactiveDays] = useState("90");
-  const [editFollowupEnabled, setEditFollowupEnabled] = useState(false);
-  const [editFollowupDelayHours, setEditFollowupDelayHours] = useState("");
-  const [editFollowupMsg1, setEditFollowupMsg1] = useState("");
-  const [editFollowupMsg2, setEditFollowupMsg2] = useState("");
-  const [editFollowupMsg3, setEditFollowupMsg3] = useState("");
-  const [editWeekendEnabled, setEditWeekendEnabled] = useState(false);
-  const [editStep2Delay, setEditStep2Delay] = useState("");
-  const [settingsInit, setSettingsInit] = useState(false);
-  // Shared variable bar inserts into whichever message field was focused last.
-  const connEditorRef = useRef<MessageTemplateEditorHandle>(null);
-  const m1EditorRef = useRef<MessageTemplateEditorHandle>(null);
-  const m2EditorRef = useRef<MessageTemplateEditorHandle>(null);
-  const m3EditorRef = useRef<MessageTemplateEditorHandle>(null);
-  const [activeEditor, setActiveEditor] = useState<EditorKey>("m1");
-  function insertIntoActiveEditor(token: string) {
-    const target = { conn: connEditorRef, m1: m1EditorRef, m2: m2EditorRef, m3: m3EditorRef }[activeEditor];
-    target.current?.insertToken(token);
-  }
 
   const { data: activity } = useQuery({
     queryKey: ["campaign-activity", campaign?.account_id],
@@ -400,13 +308,10 @@ export default function CampaignDetailPage({
 
   if (isLoading) {
     return (
-      <div className="space-y-6">
-        <Skeleton className="h-8 w-64" />
-        <div className="grid grid-cols-4 gap-4">
-          {Array.from({ length: 4 }).map((_, i) => (
-            <Skeleton key={i} className="h-20" />
-          ))}
-        </div>
+      <div className="space-y-5">
+        <Skeleton className="h-12 w-80" />
+        <Skeleton className="h-20 w-full" />
+        <Skeleton className="h-64 w-full" />
       </div>
     );
   }
@@ -415,241 +320,76 @@ export default function CampaignDetailPage({
     return <p className="text-muted-foreground">Campaign not found</p>;
   }
 
-  if (!settingsInit) {
-    setEditName(campaign.name);
-    setEditConnMsg(campaign.connection_message_template ?? "");
-    setEditFilterNoPhoto(campaign.filter_no_photo);
-    setEditMinConnections(campaign.filter_min_connections != null ? String(campaign.filter_min_connections) : "");
-    setEditExcludeOpenToWork(campaign.filter_exclude_open_to_work);
-    setEditInactiveOn(campaign.filter_max_inactive_days != null);
-    setEditInactiveDays(String(campaign.filter_max_inactive_days ?? 90));
-    setEditFollowupEnabled(campaign.followup_enabled);
-    setEditFollowupDelayHours(String(campaign.followup_delay_hours));
-    setEditFollowupMsg1(campaign.followup_message_1 ?? "");
-    setEditFollowupMsg2(campaign.followup_message_2 ?? "");
-    setEditFollowupMsg3(campaign.followup_message_3 ?? "");
-    setEditWeekendEnabled(campaign.weekend_enabled);
-    setEditStep2Delay(String(campaign.followup_step2_delay_hours ?? 0));
-    setSettingsInit(true);
-  }
-
   const counts = campaign.status_counts ?? {};
   const totalLeads = Object.values(counts).reduce((a, b) => a + b, 0);
-  const pending = counts["pending"] ?? 0;
+  const pending = (counts["pending"] ?? 0) + (counts["scheduled"] ?? 0);
   // total_sent from action_log (authoritative): counts all successful dispatches
   // regardless of current lead status (accepted, withdrawn, still pending, etc.)
   const sent = campaignStats?.summary.total_sent ?? (counts["connection_requested"] ?? 0);
-  // "connected" includes all post-acceptance statuses: CONNECTED (awaiting followup),
-  // FOLLOWUP_SCHEDULED, FOLLOWUP_SENT, COMPLETED. Leads move through these states
-  // sequentially, so counting only CONNECTED would show 0 once followup is dispatched.
+  // "connected" includes all post-acceptance statuses, since leads move through them in order.
   const connected =
     (counts["connected"] ?? 0) +
     (counts["followup_scheduled"] ?? 0) +
     (counts["followup_sent"] ?? 0) +
     (counts["completed"] ?? 0);
+  const followupsQueued = counts["followup_scheduled"] ?? 0;
+  const messaged = (counts["followup_sent"] ?? 0) + (counts["completed"] ?? 0);
   const errors = counts["error"] ?? 0;
   const acceptRate = campaignStats?.summary.acceptance_rate ?? null;
+  const continuous = campaign.account_dispatch_mode === "continuous";
 
   const assignedListIds = new Set((campaign.assigned_lists ?? []).map((l) => l.id));
   const availableLists = (allLists ?? []).filter((ll) => !assignedListIds.has(ll.id));
 
-  function handleSaveSettings() {
-    const data: Record<string, unknown> = {};
-    if (editName !== campaign!.name) data.name = editName;
-    if (editConnMsg !== (campaign!.connection_message_template ?? ""))
-      data.connection_message_template = editConnMsg || null;
-    if (editFilterNoPhoto !== campaign!.filter_no_photo) data.filter_no_photo = editFilterNoPhoto;
-    const minConn = editMinConnections ? Number(editMinConnections) : null;
-    if (minConn !== campaign!.filter_min_connections) data.filter_min_connections = minConn;
-    if (editExcludeOpenToWork !== campaign!.filter_exclude_open_to_work) data.filter_exclude_open_to_work = editExcludeOpenToWork;
-    const inactiveDays = editInactiveOn ? Math.max(1, Number(editInactiveDays) || 90) : null;
-    if (inactiveDays !== (campaign!.filter_max_inactive_days ?? null)) data.filter_max_inactive_days = inactiveDays;
-    if (editFollowupEnabled !== campaign!.followup_enabled) data.followup_enabled = editFollowupEnabled;
-    const delayHours = editFollowupDelayHours ? Number(editFollowupDelayHours) : 0;
-    if (delayHours !== campaign!.followup_delay_hours) data.followup_delay_hours = delayHours;
-    if (editFollowupMsg1 !== (campaign!.followup_message_1 ?? "")) data.followup_message_1 = editFollowupMsg1 || null;
-    if (editFollowupMsg2 !== (campaign!.followup_message_2 ?? "")) data.followup_message_2 = editFollowupMsg2 || null;
-    if (editFollowupMsg3 !== (campaign!.followup_message_3 ?? "")) data.followup_message_3 = editFollowupMsg3 || null;
-    if (editWeekendEnabled !== campaign!.weekend_enabled) data.weekend_enabled = editWeekendEnabled;
-    const step2 = editStep2Delay ? Number(editStep2Delay) : 0;
-    if (step2 !== (campaign!.followup_step2_delay_hours ?? 0)) data.followup_step2_delay_hours = step2;
-    // Re-planning queues a connection request right away, so only do it when
-    // something that affects connection sending changed.
-    const affectsConnections = ["connection_message_template", "filter_no_photo",
-      "filter_min_connections", "filter_exclude_open_to_work", "weekend_enabled"].some((k) => k in data);
-    if (Object.keys(data).length === 0) {
-      toast.info("No changes to save");
-      return;
-    }
-
-    // Warn if any saved template references a variable that is empty for every lead.
-    if (fillRates) {
-      const templatesToCheck = [editConnMsg, editFollowupMsg1, editFollowupMsg2, editFollowupMsg3].filter(Boolean);
-      const zeroVars = new Set<string>();
-      for (const tmpl of templatesToCheck) {
-        for (const m of tmpl.matchAll(/\{\{(\w+)\}\}/g)) {
-          if (fillRates[m[1].toLowerCase()] === 0) zeroVars.add(m[1].toLowerCase());
-        }
-      }
-      if (zeroVars.size > 0) {
-        toast.warning(
-          `${[...zeroVars].map(v => `{{${v}}}`).join(", ")} ${zeroVars.size === 1 ? "has" : "have"} no data for any lead — will always render as empty.`
-        );
-      }
-    }
-
-    updateCampaign.mutate(data, {
-      onSuccess: () => {
-        toast.success("Campaign settings saved");
-        if (campaign?.account_id && affectsConnections) {
-          replanAccount(campaign.account_id).then(() =>
-            toast.success("Schedule regenerated (1 lead queued immediately)")
-          ).catch(() => {});
-        }
-      },
-      onError: (err) => toast.error(err.message),
-    });
-  }
-
-  const seqBase = Number(editFollowupDelayHours) || 0;
-  const seqStep2 = Number(editStep2Delay) || 0;
-  const seqOff = !editFollowupEnabled;
-
   return (
     <div>
-      {/* Sticky header */}
-      <div className="sticky top-0 z-20 bg-background border-b border-border -mx-6 px-6 py-3 mb-6">
-        <div className="flex items-center justify-between gap-4">
-          <div className="flex items-center gap-3 min-w-0">
-            <h1 className="text-lg font-semibold truncate">{campaign.name}</h1>
-            <StatusBadge status={campaign.status} />
-            {account && (
-              <Link
-                href={`/accounts/${campaign.account_id}`}
-                className="hidden sm:flex items-center gap-1 text-xs text-muted-foreground hover:text-foreground transition-colors"
-              >
-                <svg className="h-3 w-3" fill="none" viewBox="0 0 24 24" stroke="currentColor" strokeWidth={2}>
-                  <path strokeLinecap="round" strokeLinejoin="round" d="M16 7a4 4 0 11-8 0 4 4 0 018 0zM12 14a7 7 0 00-7 7h14a7 7 0 00-7-7z" />
-                </svg>
-                {account.name}
-              </Link>
-            )}
-          </div>
-          <div className="flex items-center gap-2 shrink-0">
-            {(campaign.status === "draft" || campaign.status === "paused") && (
-              <Button
-                size="sm"
-                onClick={() => {
-                  if (campaign.status === "paused" && shouldOfferCatchup(campaign)) {
-                    setResumeDialogOpen(true);
-                  } else {
-                    activate.mutate(id, { onSuccess: () => toast.success("Campaign activated") });
-                  }
-                }}
-                disabled={activate.isPending}
-              >
-                Activate
-              </Button>
-            )}
-            {campaign.status === "active" && (
-              <Button
-                size="sm"
-                variant="outline"
-                onClick={() => pause.mutate(id, { onSuccess: () => toast.success("Campaign paused") })}
-                disabled={pause.isPending}
-              >
-                Pause
-              </Button>
-            )}
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() =>
-                resetLeads.mutate(id, {
-                  onSuccess: (data) => toast.success(`Reset ${data.reset_count} leads`),
-                })
-              }
-              disabled={resetLeads.isPending}
-            >
-              Reset Errors
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={handleSaveSettings}
-              disabled={updateCampaign.isPending}
-            >
-              Save Settings
-            </Button>
-            <Button
-              size="sm"
-              variant="outline"
-              onClick={() => {
-                setCloneName(`${campaign.name} (copy)`);
-                setCloneAccountId(campaign.account_id);
-                setCloneDialogOpen(true);
-              }}
-            >
-              Clone
-            </Button>
-            <Button
-              size="sm"
-              variant="ghost"
-              className="text-muted-foreground hover:text-destructive"
-              onClick={() => {
-                if (confirm("Archive this campaign? It will be paused and hidden from the main view.")) {
-                  archiveCampaign.mutate(id, {
-                    onSuccess: () => {
-                      toast.success("Campaign archived");
-                      router.push("/campaigns");
-                    },
-                    onError: (err) => toast.error(err.message),
-                  });
-                }
-              }}
-              disabled={archiveCampaign.isPending}
-            >
-              Archive
-            </Button>
-          </div>
-        </div>
-      </div>
+      <CampaignHeader
+        campaign={campaign}
+        account={account}
+        onClone={() => {
+          setCloneName(`${campaign.name} (copy)`);
+          setCloneAccountId(campaign.account_id);
+          setCloneDialogOpen(true);
+        }}
+      />
 
-      <div className="space-y-6">
-        {/* Summary strip — always visible above tabs */}
-        <div className={`grid gap-3 ${campaign.account_dispatch_mode === "continuous" ? "grid-cols-3 md:grid-cols-7" : "grid-cols-3 md:grid-cols-6"}`}>
-          <StatCard label="Total Leads" value={totalLeads} />
-          <StatCard label="Pending" value={pending} />
-          <StatCard label="Sent" value={sent} />
-          <StatCard label="Connected" value={connected} />
-          <StatCard
-            label="Accept Rate"
-            value={acceptRate !== null ? `${acceptRate}%` : "—"}
-          />
-          <StatCard label="Errors" value={errors} />
-          {campaign.account_dispatch_mode === "continuous" && (
-            <StatCard
-              label="Expected Today"
-              value={campaign.estimated_remaining_today ?? "—"}
+      <div className="space-y-5">
+        {/* Summary strip */}
+        <div className="overflow-x-auto rounded-[14px] border border-border/80 bg-card shadow-soft">
+          <div className={cn(
+            "grid min-w-[720px] divide-x divide-border/70",
+            continuous ? "grid-cols-8" : "grid-cols-7",
+          )}>
+            <Metric label="Leads" value={totalLeads.toLocaleString()} />
+            <Metric
+              label="Waiting"
+              value={pending.toLocaleString()}
+              sub={campaign.connections_paused && pending > 0 ? "invites paused" : "to invite"}
             />
-          )}
-        </div>
-
-        {account?.paused_until && new Date(account.paused_until) > new Date() && (
-          <div className="rounded-md border border-warning-line bg-warning-soft/70 px-4 py-3">
-            <p className="text-sm text-warning">
-              Account <span className="font-medium">{account.name}</span> is paused due to weekly limit — resumes{" "}
-              {new Date(account.paused_until.endsWith("Z") ? account.paused_until : account.paused_until + "Z").toLocaleString(undefined, {
-                timeZone: account.timezone ?? undefined,
-                weekday: "short",
-                month: "short",
-                day: "numeric",
-                hour: "2-digit",
-                minute: "2-digit",
-              })}
-            </p>
+            <Metric label="Invites sent" value={sent.toLocaleString()} />
+            <Metric
+              label="Accepted"
+              value={connected.toLocaleString()}
+              sub={acceptRate !== null ? `${acceptRate}% accept rate` : undefined}
+              tone={connected > 0 ? "success" : undefined}
+            />
+            <Metric
+              label="Follow-ups queued"
+              value={followupsQueued}
+              tone={followupsQueued > 0 ? "info" : undefined}
+              sub={campaign.followup_enabled ? undefined : "follow-ups off"}
+            />
+            <Metric label="Messaged" value={messaged} />
+            <Metric label="Errors" value={errors} tone={errors > 0 ? "danger" : undefined} />
+            {continuous && (
+              <Metric
+                label="Invites today"
+                value={campaign.connections_paused ? "0" : campaign.estimated_remaining_today ?? "–"}
+                sub="expected"
+              />
+            )}
           </div>
-        )}
+        </div>
 
         <Tabs defaultValue="stats">
           <TabsList>
@@ -982,210 +722,9 @@ export default function CampaignDetailPage({
             </Card>
           </TabsContent>
 
-          <TabsContent value="settings" className="mt-4">
-            <div className="max-w-3xl space-y-4">
-              {/* One variable bar for every message field on this tab */}
-              <div className="sticky top-[57px] z-10 rounded-lg border border-border bg-background/95 backdrop-blur px-3 py-2 space-y-1">
-                <VariableChips
-                  label={`Insert into ${EDITOR_LABELS[activeEditor]}:`}
-                  onInsert={insertIntoActiveEditor}
-                  customVariables={customVariables}
-                  fillRates={fillRates}
-                  usedText={[editConnMsg, editFollowupMsg1, editFollowupMsg2, editFollowupMsg3].join(" ")}
-                />
-                <BlankVariableHint />
-              </div>
-
-              <Card>
-                <CardHeader className="pb-3">
-                  <CardTitle className="text-base">Connection request</CardTitle>
-                </CardHeader>
-                <CardContent className="space-y-5">
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    <div className="space-y-1">
-                      <label className="text-xs text-muted-foreground" htmlFor="campaignName">Campaign name</label>
-                      <Input id="campaignName" value={editName} onChange={(e) => setEditName(e.target.value)} />
-                    </div>
-                    <div className="space-y-1">
-                      <p className="text-xs text-muted-foreground">Account</p>
-                      <p className="text-sm h-9 flex items-center">{campaign.account_name ?? campaign.account_id}</p>
-                    </div>
-                  </div>
-
-                  <div className="space-y-1">
-                    <label className="text-xs text-muted-foreground block">
-                      Note <span className="text-muted-foreground/70">(optional, blank sends without a note)</span>
-                    </label>
-                    <MessageTemplateEditor
-                      ref={connEditorRef}
-                      onFocus={() => setActiveEditor("conn")}
-                      hideChips
-                      hideHint
-                      value={editConnMsg}
-                      onChange={setEditConnMsg}
-                      placeholder="Hi {{first_name}}, I came across your profile and would love to connect."
-                      minHeight={90}
-                      showCharLimit
-                      fillRates={fillRates}
-                      customVariables={customVariables}
-                      customVariableExamples={customVariableExamples}
-                    />
-                  </div>
-
-                  <div className="space-y-2">
-                    <p className="text-xs text-muted-foreground">Skip profiles that</p>
-                    <div className="flex flex-wrap items-center gap-x-5 gap-y-2 text-sm">
-                      <label className="flex items-center gap-2">
-                        <input type="checkbox" checked={editFilterNoPhoto} onChange={(e) => setEditFilterNoPhoto(e.target.checked)} />
-                        have no photo
-                      </label>
-                      <label className="flex items-center gap-2">
-                        <input type="checkbox" checked={editExcludeOpenToWork} onChange={(e) => setEditExcludeOpenToWork(e.target.checked)} />
-                        are &ldquo;Open to Work&rdquo;
-                      </label>
-                      <label className="flex items-center gap-2">
-                        have fewer than
-                        <Input
-                          type="number"
-                          min="0"
-                          value={editMinConnections}
-                          onChange={(e) => setEditMinConnections(e.target.value)}
-                          placeholder="any"
-                          className="h-7 w-20"
-                        />
-                        connections
-                      </label>
-                      <label className="flex items-center gap-2">
-                        <input type="checkbox" checked={editInactiveOn} onChange={(e) => setEditInactiveOn(e.target.checked)} />
-                        show no post or comment in the last
-                        <Input
-                          type="number"
-                          min="1"
-                          value={editInactiveDays}
-                          onChange={(e) => setEditInactiveDays(e.target.value)}
-                          disabled={!editInactiveOn}
-                          className="h-7 w-20"
-                        />
-                        days
-                      </label>
-                    </div>
-                  </div>
-
-                  <label className="flex items-center gap-2 text-sm">
-                    <input type="checkbox" checked={editWeekendEnabled} onChange={(e) => setEditWeekendEnabled(e.target.checked)} />
-                    Also send on weekends
-                  </label>
-                </CardContent>
-              </Card>
-
-              <Card>
-                <CardHeader className="pb-3 flex flex-row items-center justify-between space-y-0">
-                  <CardTitle className="text-base">Follow-up sequence</CardTitle>
-                  <label className="flex items-center gap-2 text-sm">
-                    <input type="checkbox" checked={editFollowupEnabled} onChange={(e) => setEditFollowupEnabled(e.target.checked)} />
-                    On
-                  </label>
-                </CardHeader>
-                <CardContent className={editFollowupEnabled ? "" : "opacity-60"}>
-                      <div>
-                        <div className="relative pl-7 text-sm font-medium">
-                          <span className="absolute left-[3px] top-1.5 h-2 w-2 rounded-full bg-muted-foreground" />
-                          Connection accepted
-                        </div>
-                        <SeqWait>
-                          Wait
-                          <Input
-                            type="number"
-                            min="0"
-                            value={editFollowupDelayHours}
-                            onChange={(e) => setEditFollowupDelayHours(e.target.value)}
-                            disabled={seqOff}
-                            className="h-7 w-16"
-                          />
-                          hours
-                          {seqBase > 0 && <span>(randomized per lead: {fmtHours(seqBase * 0.75)} to {fmtHours(seqBase * 1.75)})</span>}
-                        </SeqWait>
-                        <SeqStep n={1}>
-                          <MessageTemplateEditor
-                            ref={m1EditorRef}
-                            onFocus={() => setActiveEditor("m1")}
-                            hideChips
-                            hideHint
-                            value={editFollowupMsg1}
-                            onChange={setEditFollowupMsg1}
-                            placeholder="Hi {{first_name}}, thanks for connecting!"
-                            disabled={seqOff}
-                            minHeight={72}
-                            fillRates={fillRates}
-                            customVariables={customVariables}
-                            customVariableExamples={customVariableExamples}
-                          />
-                        </SeqStep>
-                        <SeqWait>
-                          Wait
-                          <Input
-                            type="number"
-                            min="0"
-                            step="0.5"
-                            value={editStep2Delay}
-                            onChange={(e) => setEditStep2Delay(e.target.value)}
-                            disabled={seqOff || !editFollowupMsg2}
-                            className="h-7 w-16"
-                          />
-                          hours
-                          <span>
-                            {seqStep2 > 0
-                              ? `(randomized: ${fmtHours(seqStep2 * 0.8)} to ${fmtHours(seqStep2 * 1.3)}; skipped if they reply first)`
-                              : "(0 sends it right after message 1)"}
-                          </span>
-                        </SeqWait>
-                        <SeqStep n={2}>
-                          <MessageTemplateEditor
-                            ref={m2EditorRef}
-                            onFocus={() => setActiveEditor("m2")}
-                            hideChips
-                            hideHint
-                            value={editFollowupMsg2}
-                            onChange={setEditFollowupMsg2}
-                            placeholder="Optional"
-                            disabled={seqOff || !editFollowupMsg1}
-                            minHeight={72}
-                            fillRates={fillRates}
-                            customVariables={customVariables}
-                            customVariableExamples={customVariableExamples}
-                          />
-                        </SeqStep>
-                        <SeqWait>A few seconds later</SeqWait>
-                        <SeqStep n={3}>
-                          <MessageTemplateEditor
-                            ref={m3EditorRef}
-                            onFocus={() => setActiveEditor("m3")}
-                            hideChips
-                            hideHint
-                            value={editFollowupMsg3}
-                            onChange={setEditFollowupMsg3}
-                            placeholder="Optional"
-                            disabled={seqOff || !editFollowupMsg2}
-                            minHeight={72}
-                            fillRates={fillRates}
-                            customVariables={customVariables}
-                            customVariableExamples={customVariableExamples}
-                          />
-                        </SeqStep>
-                        <p className="pl-7 pt-3 text-xs text-muted-foreground">
-                          A message that would have an empty variable is not sent, and the sequence stops there.
-                        </p>
-                      </div>
-
-                </CardContent>
-              </Card>
-
-              <div className="flex justify-end">
-                <Button onClick={handleSaveSettings} disabled={updateCampaign.isPending}>
-                  Save settings
-                </Button>
-              </div>
-            </div>
+          {/* forceMount keeps unsaved edits when switching tabs */}
+          <TabsContent value="settings" forceMount className="mt-4 data-[state=inactive]:hidden">
+            <CampaignSettings key={campaign.id} campaign={campaign} />
           </TabsContent>
 
           <TabsContent value="activity" className="mt-4">
@@ -1193,11 +732,6 @@ export default function CampaignDetailPage({
           </TabsContent>
         </Tabs>
       </div>
-      <ResumeCampaignDialog
-        campaign={campaign}
-        open={resumeDialogOpen}
-        onOpenChange={setResumeDialogOpen}
-      />
 
       {/* Clone Campaign Dialog */}
       {cloneDialogOpen && (
