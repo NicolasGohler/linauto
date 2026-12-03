@@ -16,6 +16,7 @@ from playwright.async_api import Page, Locator, TimeoutError as PlaywrightTimeou
 from releasi.linkedin.navigator import LinkedInNavigator
 from releasi.linkedin.detector import LimitDetector, DetectionResult, DetectionType
 from releasi.linkedin import selectors
+from releasi.linkedin import messaging_dom
 from releasi.safety.delays import DelayGenerator
 from releasi.linkedin.withdrawal_safety import (
     MAX_WITHDRAWALS, WITHDRAWAL_GAP_MAX_SEC, WITHDRAWAL_GAP_MIN_SEC,
@@ -89,6 +90,25 @@ class LinkedInActions:
             except (PlaywrightTimeout, Exception):
                 continue
         return None
+
+    async def _composer_text(self, msg_input) -> str:
+        try:
+            return await msg_input.evaluate("el => el.innerText || ''")
+        except Exception:
+            return ""
+
+    async def _composer_empty(self, msg_input) -> bool:
+        return messaging_dom.normalize_text(await self._composer_text(msg_input)) == ""
+
+    async def _clear_composer(self, msg_input) -> None:
+        """Select everything in the message box and delete it."""
+        try:
+            await msg_input.click()
+            await self.page.keyboard.press("ControlOrMeta+A")
+            await self.page.keyboard.press("Backspace")
+            await self.delay.micro_delay(0.2, 0.4)
+        except Exception:
+            pass
 
     async def _try_locator(self, locator: Locator, timeout_ms: int = 3000):
         """Check if a Playwright Locator matches a visible element."""
@@ -1101,8 +1121,10 @@ class LinkedInActions:
         # element detection for a full 12 s. Instead, wait directly for the
         # .msg-form container — it appears within ~8 s once the overlay loads.
         # (The Tab press was a previous workaround attempt that didn't help.)
+        # Since 2026-12-02 LinkedIn serves a new messaging UI without .msg-form
+        # (compose redirects to /messaging/thread/new/); wait for either UI.
         try:
-            await self.page.wait_for_selector(".msg-form", timeout=28000)
+            await self.page.wait_for_selector(messaging_dom.COMPOSE_READY_SELECTOR, timeout=28000)
         except Exception:
             pass  # fall through — let the element-wait below surface the error
 
@@ -1126,30 +1148,30 @@ class LinkedInActions:
         # conversations, causing duplicate/unwanted messages.
         if not skip_prior_conversation_check:
             try:
-                await self.page.wait_for_selector(".msg-s-event-listitem", timeout=4000)
+                await self.page.wait_for_selector(messaging_dom.THREAD_MESSAGES_SELECTOR, timeout=4000)
             except Exception:
                 pass  # fresh conversation — no prior bubbles to wait for
         _prior_branch_used = False
         if not skip_prior_conversation_check:
             try:
-                conv_state = await self.page.evaluate("""
-() => {
-    const items = document.querySelectorAll('.msg-s-event-listitem');
-    if (items.length === 0) return 'fresh';
-    for (const item of items) {
-        // Class-based: LinkedIn adds a BEM modifier (--other, -incoming, -received)
-        // to list items that are inbound messages from the other person.
-        // Note: do NOT use link-based detection (a[href*="/in/"]) — outgoing message
-        // bubbles also contain /in/ links (recipient hover-cards), causing false positives.
-        for (const cls of item.classList) {
-            if (cls.includes('--other') || cls.includes('-incoming') || cls.includes('-received')) {
-                return 'has_reply';
-            }
-        }
-    }
-    return 'sent_only';
-}
-""")
+                # Old UI: BEM modifier on inbound bubbles. New UI: sender name in
+                # each message's action-button label vs the recipient's name in the
+                # thread header (see messaging_dom).
+                conv = await messaging_dom.conversation_state(self.page, recipient_urn)
+                conv_state = conv.get("state", "fresh")
+                if conv_state == "unknown":
+                    # Messages exist but we can't tell who sent them. Never risk
+                    # messaging someone who may have replied: treat as a reply.
+                    logger.warning(
+                        "action.conversation_state_unknown",
+                        url=profile_url, senders=conv.get("senders"),
+                    )
+                    conv_state = "has_reply"
+                logger.info(
+                    "action.conversation_state",
+                    url=profile_url, state=conv_state, ui=conv.get("ui"),
+                    senders=len(conv.get("senders") or []),
+                )
                 if conv_state != "fresh":
                     if conversation_routing == "branch":
                         if conv_state == "has_reply":
@@ -1246,24 +1268,64 @@ class LinkedInActions:
             )
             return ActionResult(ActionStatus.ERROR, reason="message_input_not_found")
 
+        snippet = messaging_dom.message_snippet(message)
+
+        # ── 3b. Never send the same message twice ──
+        # If this exact text is already in the thread (e.g. a retry after a run
+        # that sent but failed to record it), report it as delivered without
+        # typing anything, so the sequence advances instead of repeating.
+        if snippet and await messaging_dom.count_message(self.page, snippet) > 0:
+            logger.warning("action.message_already_in_thread", url=profile_url)
+            return ActionResult(
+                ActionStatus.SUCCESS,
+                reason="already_in_thread",
+                prior_branch_used=_prior_branch_used,
+            )
+
         await msg_input.click()
         await self.delay.micro_delay(0.3, 0.6)
-        await self.delay.type_text(msg_input, message)
+
+        # ── 3c. Start from an empty composer ──
+        # LinkedIn can restore an unsent draft (e.g. from an earlier failed run);
+        # typing on top of it would send a garbled message.
+        if not await self._composer_empty(msg_input):
+            logger.warning("action.composer_draft_cleared", url=profile_url)
+            await self._clear_composer(msg_input)
+            if not await self._composer_empty(msg_input):
+                return ActionResult(ActionStatus.ERROR, reason="composer_not_empty")
+
+        # Type line by line with Shift+Enter between lines: in some compose modes
+        # (and possibly the new UI) a bare Enter sends, which would split the
+        # message into several partial sends.
+        _lines = message.split("\n")
+        for _i, _line in enumerate(_lines):
+            if _line:
+                await self.delay.type_text(msg_input, _line)
+            if _i < len(_lines) - 1:
+                await self.page.keyboard.press("Shift+Enter")
         await self.delay.micro_delay(0.6, 1.2)
 
+        # ── 3d. Send only if the composer holds exactly our message ──
+        typed = await self._composer_text(msg_input)
+        if messaging_dom.normalize_text(typed) != messaging_dom.normalize_text(message):
+            logger.error(
+                "action.message_text_mismatch", url=profile_url,
+                typed_len=len(typed or ""), expected_len=len(message),
+            )
+            await self._clear_composer(msg_input)  # leave no draft behind
+            return ActionResult(ActionStatus.ERROR, reason="message_text_mismatch")
+
         # ── 4. Send the message ──
-        # LinkedIn has two compose modes that change which send mechanism works:
-        #
-        #   "Click to Send" mode  — renders button.msg-form__send-button (disabled
-        #     until text is typed).  Enter inserts a newline.
-        #   "Press Enter to Send" mode — no dedicated send button visible.
-        #     The msg-form__hint-text reads "Press Enter to Send".
-        #     Enter submits the message.  The toggle button (msg-form__send-toggle)
-        #     switches between modes.
-        #
-        # LinkedIn sometimes changes the per-account default.  We try the button
-        # first (short timeout), then fall back to pressing Enter.
+        # Old UI has two compose modes: "Click to Send" (button.msg-form__send-button,
+        # disabled until text is typed) and "Press Enter to Send" (no button,
+        # msg-form__hint-text says so). New UI (2026-12-02): a plain
+        # <button>Send</button> with hashed classes, located by climbing from the
+        # editor (messaging_dom.mark_send_button).
+        bubbles_before = await messaging_dom.count_message(self.page, snippet)
+        url_before = self.page.url
         send_btn = await self._find_element(selectors.MESSAGE_SEND_BUTTON, timeout_ms=3000)
+        if not send_btn and await messaging_dom.mark_send_button(self.page):
+            send_btn = await self._find_element([messaging_dom.SEND_MARK_SELECTOR], timeout_ms=3000)
         if send_btn:
             await self._hover_and_click(send_btn)
             logger.debug("action.send_via_button", url=profile_url)
@@ -1284,24 +1346,27 @@ class LinkedInActions:
             logger.debug("action.send_via_enter", url=profile_url)
 
         # ── 5. Verify submission ──
-        # PRIMARY signal: LinkedIn navigates from /messaging/compose/ → /messaging/thread/<id>/
-        # after a successful send. Wait up to 8 s for that navigation.
+        # PRIMARY: a new message bubble containing our text appears (both UIs).
+        # Also accepted: navigation from the compose view to a real thread URL.
+        # NOTE: the new UI already sits on /messaging/thread/new/ before sending,
+        # so "URL is no longer /messaging/compose" is NOT proof of a send.
         sent_ok = False
         input_cleared = False
         bubble_found = False
-        try:
-            await self.page.wait_for_url(
-                lambda url: "messaging/compose" not in url,
-                timeout=8000,
-            )
-            sent_ok = True
-            logger.debug("action.message_sent_navigated_to_thread", url=profile_url)
-        except Exception:
-            pass
+        for _ in range(16):  # ~8 s
+            await asyncio.sleep(0.5)
+            if await messaging_dom.count_message(self.page, snippet) > bubbles_before:
+                sent_ok = bubble_found = True
+                break
+            cur = self.page.url
+            if cur != url_before and not messaging_dom.is_compose_url(cur):
+                sent_ok = True
+                logger.debug("action.message_sent_navigated_to_thread", url=profile_url)
+                break
 
         if not sent_ok:
-            # Page stayed on compose — check if input cleared (some UI variants
-            # send without navigating away).
+            # Some UI variants send without navigating and render the bubble late:
+            # accept a cleared input as proof.
             await self.delay.micro_delay(1.0, 2.0)
             try:
                 input_cleared = await msg_input.evaluate(
@@ -1310,27 +1375,9 @@ class LinkedInActions:
                 if input_cleared:
                     sent_ok = True
             except Exception:
-                # StaleElementReferenceError = element detached = page navigated.
-                # That also means the send went through.
+                # Element detached = page navigated away from the composer.
                 sent_ok = True
                 input_cleared = True
-
-        if not sent_ok:
-            # Last-resort: scan for the message text in DOM bubbles
-            try:
-                msg_literal = (
-                    message.replace("\\", "\\\\").replace("'", "\\'").replace("\n", "\\n")
-                )
-                bubble_found = await self.page.evaluate(
-                    "(() => { const txt = '" + msg_literal + "';"
-                    " const bubbles = document.querySelectorAll('.msg-s-event-listitem, [class*=\"msg-s-event\"]');"
-                    " for (const b of bubbles) { if ((b.innerText || '').includes(txt)) return true; }"
-                    " return false; })()"
-                )
-                if bubble_found:
-                    sent_ok = True
-            except Exception:
-                pass
 
         if not sent_ok:
             logger.warning(
