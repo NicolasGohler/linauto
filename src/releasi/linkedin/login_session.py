@@ -76,7 +76,12 @@ class LoginSessionManager:
         self._processes: list[subprocess.Popen] = []
         self._temp_dir: Optional[str] = None
         self._token: Optional[str] = None
+        # "login" (fresh sign-in) or "browse" (stored cookie); None when idle.
+        self._mode: Optional[str] = None
         self._idle_task: Optional[asyncio.Task] = None
+        # First page load runs in the background so the noVNC window opens in
+        # seconds even when the proxy is slow; the user watches it load.
+        self._nav_task: Optional[asyncio.Task] = None
         self._lease: Optional[ExternalBrowserLease] = None
         self._lifecycle_lock = asyncio.Lock()
 
@@ -93,6 +98,24 @@ class LoginSessionManager:
     @property
     def active_account_id(self) -> Optional[str]:
         return self._account_id
+
+    @property
+    def mode(self) -> Optional[str]:
+        return self._mode
+
+    def novnc_path(self) -> Optional[str]:
+        """noVNC page path for the running session, or None when idle."""
+        if not self._token:
+            return None
+        # The token is part of the WebSocket path that noVNC connects to.
+        # Without the correct token the WebSocket handshake is rejected by websockify.
+        # The websockify TokenFile plugin reads the token from the ?token= query
+        # parameter on the WebSocket request, not from the URL path. Embed it
+        # in the noVNC `path` value (URL-encode the `?` and `=` so they survive
+        # the outer query string parsing and get passed verbatim to noVNC, which
+        # then uses the value as the WebSocket path).
+        encoded_path = f"websockify%3Ftoken%3D{self._token}"
+        return f"/vnc.html?path={encoded_path}&autoconnect=true&resize=scale&quality=3&compression=9"
 
     def _start_xvfb(self):
         """Start Xvfb virtual display."""
@@ -160,6 +183,9 @@ class LoginSessionManager:
         li_at_cookie: Optional[str] = None,
         start_url: str = "https://www.linkedin.com/login",
         browser_pool: Optional[BrowserPool] = None,
+        proxy_country: Optional[str] = None,
+        user_agent: Optional[str] = None,
+        timezone: Optional[str] = None,
     ) -> str:
         """Reserve the account before opening a headed browser.
 
@@ -177,7 +203,10 @@ class LoginSessionManager:
                         pass  # No scheduler/pool in standalone API or CLI mode.
                 if browser_pool is not None:
                     self._lease = await browser_pool.reserve_external(account_id)
-                return await self._start_session(account_id, proxy_url, li_at_cookie, start_url)
+                return await self._start_session(
+                    account_id, proxy_url, li_at_cookie, start_url,
+                    proxy_country=proxy_country, user_agent=user_agent, timezone=timezone,
+                )
             except BaseException:
                 await self._run_cleanup()
                 raise
@@ -188,6 +217,10 @@ class LoginSessionManager:
         proxy_url: Optional[str],
         li_at_cookie: Optional[str],
         start_url: str,
+        *,
+        proxy_country: Optional[str] = None,
+        user_agent: Optional[str] = None,
+        timezone: Optional[str] = None,
     ) -> str:
         """
         Start a noVNC browser session for the given account.
@@ -213,6 +246,7 @@ class LoginSessionManager:
             )
 
         self._account_id = account_id
+        self._mode = "browse" if li_at_cookie else "login"
 
         # Create a temporary profile directory for the login browser
         self._temp_dir = tempfile.mkdtemp(prefix=f"linauto_login_{account_id}_")
@@ -239,9 +273,10 @@ class LoginSessionManager:
         self._start_websockify(token_file)
         await asyncio.sleep(0.5)
 
-        # Use the same deterministic UA as the pool browser
-        from releasi.linkedin.browser import _deterministic_ua
-        ua = _deterministic_ua(account_id)
+        # Present exactly the fingerprint the automation browser uses (UA,
+        # timezone, locale, client hints), so LinkedIn sees one device.
+        from releasi.linkedin.browser import browser_identity
+        identity = browser_identity(account_id, proxy_country, user_agent, timezone)
 
         # Parse proxy URL into the dict format Playwright requires.
         # Playwright/Chromium silently ignores credentials embedded in the server URL,
@@ -265,7 +300,7 @@ class LoginSessionManager:
             user_data_dir=self._temp_dir,
             headless=False,
             viewport={"width": 1200, "height": 750},
-            user_agent=ua,
+            **identity,
             args=[
                 "--disable-blink-features=AutomationControlled",
                 "--disable-dev-shm-usage",
@@ -325,22 +360,42 @@ class LoginSessionManager:
                 "secure": True,
                 "sameSite": "None",
             }])
-        await page.goto(start_url, wait_until="domcontentloaded")
+        self._nav_task = asyncio.create_task(self._initial_navigation(page, start_url))
 
         # Schedule automatic teardown after the idle timeout
         self._idle_task = asyncio.create_task(self._idle_timeout_task())
 
         logger.info("login_session.started", account_id=account_id, browse_mode=bool(li_at_cookie))
+        return self.novnc_path()
 
-        # The token is part of the WebSocket path that noVNC connects to.
-        # Without the correct token the WebSocket handshake is rejected by websockify.
-        # The websockify TokenFile plugin reads the token from the ?token= query
-        # parameter on the WebSocket request, not from the URL path. Embed it
-        # in the noVNC `path` value (URL-encode the `?` and `=` so they survive
-        # the outer query string parsing and get passed verbatim to noVNC, which
-        # then uses the value as the WebSocket path).
-        encoded_path = f"websockify%3Ftoken%3D{self._token}"
-        return f"/vnc.html?path={encoded_path}&autoconnect=true&resize=scale&quality=3&compression=9"
+    async def _initial_navigation(self, page, start_url: str) -> None:
+        """Load the first page without blocking session start.
+
+        A slow or flaky proxy can take tens of seconds; the noVNC window is
+        already open, so the user sees it load (or can press reload in the
+        browser). One retry on failure, then leave it to the user.
+        """
+        import time
+        for attempt in (1, 2):
+            t0 = time.monotonic()
+            try:
+                await page.goto(start_url, wait_until="domcontentloaded", timeout=60_000)
+                logger.info(
+                    "login_session.first_page_loaded",
+                    url=start_url, attempt=attempt,
+                    seconds=round(time.monotonic() - t0, 1),
+                )
+                return
+            except asyncio.CancelledError:
+                raise
+            except Exception as e:
+                logger.warning(
+                    "login_session.first_page_failed",
+                    url=start_url, attempt=attempt,
+                    seconds=round(time.monotonic() - t0, 1), error=str(e)[:200],
+                )
+                if page.is_closed():
+                    return
 
     async def finish_session(self, *, release_lease: bool = True) -> dict:
         """Extract and save the profile, reporting whether persistence succeeded.
@@ -470,6 +525,14 @@ class LoginSessionManager:
 
     async def _cleanup_resources(self, caller, release_lease: bool):
         """Stop all processes, close browser, remove temp directory, and cancel idle timer."""
+        if self._nav_task and not self._nav_task.done():
+            self._nav_task.cancel()
+            try:
+                await self._nav_task
+            except (asyncio.CancelledError, Exception):
+                pass
+        self._nav_task = None
+
         # Cancel the idle timeout task if it's still running
         if self._idle_task and self._idle_task is not caller and not self._idle_task.done():
             self._idle_task.cancel()
@@ -517,6 +580,7 @@ class LoginSessionManager:
 
         self._account_id = None
         self._token = None
+        self._mode = None
         if release_lease:
             self.release_lease()
         logger.info("login_session.cleaned_up")

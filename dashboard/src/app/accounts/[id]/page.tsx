@@ -28,6 +28,21 @@ import { toast } from "sonner";
 import { startLoginSession, finishLoginSession, cancelLoginSession, startBrowseSession, closeBrowseSession, getBrowseSessionStatus, getAvatarUrl, checkConnection, replanAccount, fetchInvitationCount, startWithdrawal, pollWithdrawalStatus, recoverStuckLeads } from "@/lib/api";
 import { ProxySettings, emptyProxyForm, type ProxyFormValue } from "@/components/proxy-settings";
 
+/** Fill a just-opened blank tab with a waiting message while the server browser boots. */
+function showStartingMessage(win: Window | null, what: string) {
+  if (!win) return;
+  try {
+    win.document.title = "Starting…";
+    win.document.body.innerHTML =
+      `<div style="font:15px/1.5 -apple-system,system-ui,sans-serif;color:#1c1911;background:#ede8db;` +
+      `height:100vh;margin:0;display:flex;align-items:center;justify-content:center;text-align:center;padding:24px">` +
+      `<div><p style="font-weight:600;margin:0 0 6px">Starting the ${what}…</p>` +
+      `<p style="margin:0;color:#6d695e">This takes a few seconds. Keep this tab open, it switches over on its own.</p></div></div>`;
+  } catch {
+    /* cross-origin or blocked: ignore */
+  }
+}
+
 export default function AccountDetailPage({
   params,
 }: {
@@ -60,10 +75,38 @@ export default function AccountDetailPage({
   const [browseSessionActive, setBrowseSessionActive] = useState(false);
   const [browseLoading, setBrowseLoading] = useState(false);
 
+  // noVNC path of the running login session, so the window can be reopened.
+  const [loginNovncPath, setLoginNovncPath] = useState<string | null>(null);
+  const [loginStarting, setLoginStarting] = useState(false);
+
+  // Restore session state on load. A login in progress must come back as a
+  // login (Finish / Cancel), not as a "browse" session with an End button,
+  // or a reload mid-login invites closing the login browser.
   useEffect(() => {
-    getBrowseSessionStatus(id)
-      .then(({ active }) => setBrowseSessionActive(active))
-      .catch(() => {});
+    let cancelled = false;
+    let timer: ReturnType<typeof setTimeout> | undefined;
+    const check = (attempt: number) => {
+      getBrowseSessionStatus(id)
+        .then((st) => {
+          if (cancelled) return;
+          const mode = st.mode ?? (st.active ? "browse" : null);
+          if (mode === "login") {
+            setLoginSessionActive(true);
+            setLoginNovncPath(st.novnc_url ?? null);
+            setLoginStarting(!!st.starting);
+            // Still booting: check again until the window URL is available.
+            if (st.starting && attempt < 30) timer = setTimeout(() => check(attempt + 1), 3000);
+          } else {
+            setBrowseSessionActive(mode === "browse" && st.active);
+          }
+        })
+        .catch(() => {});
+    };
+    check(0);
+    return () => {
+      cancelled = true;
+      if (timer) clearTimeout(timer);
+    };
   }, [id]);
   const [connectionChecking, setConnectionChecking] = useState(false);
   const [connectionResult, setConnectionResult] = useState<{
@@ -232,6 +275,7 @@ export default function AccountDetailPage({
                 className="gap-1.5"
                 onClick={async () => {
                   const win = window.open("about:blank", "_blank");
+                  showStartingMessage(win, "LinkedIn browser");
                   setBrowseLoading(true);
                   try {
                     const res = await startBrowseSession(id);
@@ -878,10 +922,13 @@ export default function AccountDetailPage({
                       className="w-full"
                       onClick={async () => {
                         const loginWindow = window.open("about:blank", "_blank");
+                        showStartingMessage(loginWindow, "LinkedIn login browser");
                         setLoginLoading(true);
                         try {
                           const res = await startLoginSession(id);
                           setLoginSessionActive(true);
+                          setLoginStarting(false);
+                          setLoginNovncPath(res.novnc_url);
                           const novncBase =
                             process.env.NEXT_PUBLIC_NOVNC_URL ||
                             `http://${window.location.hostname}:6080`;
@@ -901,15 +948,17 @@ export default function AccountDetailPage({
                       }}
                       disabled={loginLoading}
                     >
-                      {loginLoading ? "Starting..." : "Open Login Browser"}
+                      {loginLoading ? "Starting browser…" : "Open Login Browser"}
                     </Button>
                   </div>
                 ) : (
                   <div className="rounded-md border border-success-line bg-success-soft/70 p-4 space-y-3">
                     <p className="text-sm font-medium text-success">
-                      Browser session active — complete the login in the new tab, then click Finish.
+                      {loginStarting
+                        ? "Login browser is starting…"
+                        : "Login browser is open. Sign in to LinkedIn in that tab, then click Finish & Save Cookies."}
                     </p>
-                    <div className="flex gap-2">
+                    <div className="flex flex-wrap gap-2">
                       <Button
                         onClick={async () => {
                           setLoginLoading(true);
@@ -924,6 +973,7 @@ export default function AccountDetailPage({
                             toast.error(err instanceof Error ? err.message : "Failed to finish session");
                           } finally {
                             setLoginSessionActive(false);
+                            setLoginNovncPath(null);
                             setLoginLoading(false);
                           }
                         }}
@@ -934,12 +984,28 @@ export default function AccountDetailPage({
                       <Button
                         variant="ghost"
                         onClick={async () => {
+                          if (!confirm("Close the login browser? Anything typed there is lost.")) return;
                           try { await cancelLoginSession(id); } catch { /* ignore */ }
                           setLoginSessionActive(false);
+                          setLoginNovncPath(null);
                         }}
                       >
                         Cancel
                       </Button>
+                      {loginNovncPath && (
+                        <Button
+                          variant="outline"
+                          onClick={() => {
+                            const novncBase =
+                              process.env.NEXT_PUBLIC_NOVNC_URL ||
+                              `http://${window.location.hostname}:6080`;
+                            const title = encodeURIComponent(`LinkedIn Login — ${account.name}`);
+                            window.open(`${novncBase}${loginNovncPath}&title=${title}`, "_blank");
+                          }}
+                        >
+                          Reopen login window
+                        </Button>
+                      )}
                     </div>
                   </div>
                 )}

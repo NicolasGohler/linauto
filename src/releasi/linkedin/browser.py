@@ -170,6 +170,46 @@ def _deterministic_ua(account_id: str, proxy_country: Optional[str] = None) -> s
     return pool[idx]
 
 
+def browser_identity(
+    account_id: str,
+    proxy_country: Optional[str] = None,
+    user_agent: Optional[str] = None,
+    timezone: Optional[str] = None,
+) -> dict:
+    """The fingerprint an account presents: UA, timezone, locale, client hints.
+
+    Shared by the automation browser and the noVNC login/browse browser so
+    LinkedIn sees one device. A login from a different UA/timezone than the
+    daily automation looks like a device change right after sign-in.
+    """
+    settings = get_settings()
+    ua = user_agent or _deterministic_ua(account_id, proxy_country)
+    # Browser timezone must match proxy country to avoid IP/timezone mismatch.
+    # Precedence: proxy_country-derived > explicit timezone arg > account default.
+    proxy_tz = _proxy_country_to_timezone(proxy_country)
+    tz = proxy_tz or timezone or settings.default_timezone
+    if proxy_tz and timezone and proxy_tz != timezone:
+        logger.warning(
+            "browser.timezone_proxy_mismatch",
+            account_id=account_id,
+            account_tz=timezone,
+            proxy_country=proxy_country,
+            using_tz=proxy_tz,
+        )
+    # Sec-CH-UA must match the UA to avoid Client Hints mismatch detection
+    is_mac = "Macintosh" in ua
+    return {
+        "user_agent": ua,
+        "timezone_id": tz,
+        "locale": _timezone_to_locale(tz),
+        "extra_http_headers": {
+            "Sec-CH-UA": _SEC_CH_UA_MAC if is_mac else _SEC_CH_UA_WINDOWS,
+            "Sec-CH-UA-Mobile": "?0",
+            "Sec-CH-UA-Platform": '"macOS"' if is_mac else '"Windows"',
+        },
+    }
+
+
 def _build_proxy_url(account_id: str, proxy_country: str) -> Optional[str]:
     """Auto-generate an IPRoyal proxy URL for an account.
 
@@ -252,30 +292,15 @@ class LinkedInBrowser:
 
         self._playwright = await async_playwright().start()
 
-        ua = user_agent or _deterministic_ua(account_id, proxy_country)
-        # Browser timezone must match proxy country to avoid IP/timezone mismatch.
-        # Precedence: proxy_country-derived > explicit timezone arg > account default.
-        proxy_tz = _proxy_country_to_timezone(proxy_country)
-        tz = proxy_tz or timezone or settings.default_timezone
-        if proxy_tz and timezone and proxy_tz != timezone:
-            logger.warning(
-                "browser.timezone_proxy_mismatch",
-                account_id=account_id,
-                account_tz=timezone,
-                proxy_country=proxy_country,
-                using_tz=proxy_tz,
-            )
-        locale = _timezone_to_locale(tz)
+        identity = browser_identity(account_id, proxy_country, user_agent, timezone)
+        ua = identity["user_agent"]
+        tz = identity["timezone_id"]
+        locale = identity["locale"]
 
         # Deterministic viewport — consistent fingerprint per account, realistic sizes
         _VIEWPORTS = [(1366, 768), (1440, 900), (1920, 1080), (1280, 800), (1536, 864)]
         vp_idx = int(hashlib.sha256(account_id.encode()).hexdigest()[8:16], 16) % len(_VIEWPORTS)
         vp_w, vp_h = _VIEWPORTS[vp_idx]
-
-        # Sec-CH-UA must match the UA to avoid Client Hints mismatch detection
-        is_mac = "Macintosh" in ua
-        sec_ch_ua = _SEC_CH_UA_MAC if is_mac else _SEC_CH_UA_WINDOWS
-        sec_ch_ua_platform = '"macOS"' if is_mac else '"Windows"'
 
         # Build context kwargs
         context_kwargs = dict(
@@ -285,11 +310,7 @@ class LinkedInBrowser:
             locale=locale,
             timezone_id=tz,
             user_agent=ua,
-            extra_http_headers={
-                "Sec-CH-UA": sec_ch_ua,
-                "Sec-CH-UA-Mobile": "?0",
-                "Sec-CH-UA-Platform": sec_ch_ua_platform,
-            },
+            extra_http_headers=identity["extra_http_headers"],
             args=[
                 "--disable-blink-features=AutomationControlled",
                 "--disable-dev-shm-usage",

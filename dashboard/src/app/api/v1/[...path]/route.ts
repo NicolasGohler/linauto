@@ -8,6 +8,8 @@ import { COOKIE_NAME, verifySessionToken } from "@/lib/session";
 
 export const runtime = "nodejs";
 export const dynamic = "force-dynamic";
+// Login-browser start and multi-probe proxy tests can take tens of seconds.
+export const maxDuration = 60;
 
 const BACKEND_URL = process.env.BACKEND_URL || "";
 const BACKEND_API_KEY = process.env.BACKEND_API_KEY || "";

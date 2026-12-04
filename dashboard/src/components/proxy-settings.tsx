@@ -207,22 +207,32 @@ export function ProxySettings({
         >
           {testing ? "Testing…" : "Test proxy"}
         </Button>
-        {result && (
+        {testing && (
+          <p className="text-xs text-muted-foreground">Running 4 checks through the proxy…</p>
+        )}
+        {result && !testing && (
           <div className="flex-1 min-w-0">
             {result.ok ? (
-              <p className="text-xs text-success truncate">
-                ✓ Connected — IP {result.ip}
+              <p className={`text-xs ${result.stable === false ? "text-warning" : "text-success"}`}>
+                {result.stable === false ? "⚠" : "✓"} Connected · IP {result.ip}
                 {result.country ? ` (${result.country})` : ""}
-                {result.latency_ms ? ` · ${result.latency_ms}ms` : ""}
+                {result.latency_ms ? ` · ${result.latency_ms} ms` : ""}
+                {result.probes ? ` · ${result.probes - (result.failures ?? 0)}/${result.probes} checks ok` : ""}
               </p>
             ) : (
-              <p className="text-xs text-danger truncate">
+              <p className="text-xs text-danger">
                 ✗ {result.error || "Failed"}
+                {result.probes ? ` (${result.failures}/${result.probes} checks failed)` : ""}
               </p>
             )}
           </div>
         )}
       </div>
+      {result?.ok && result.warning && !testing && (
+        <p className="rounded-md border border-warning-line bg-warning-soft/70 px-3 py-2 text-xs text-warning">
+          {result.warning}
+        </p>
+      )}
 
       <p className="text-xs text-muted-foreground">
         ISP proxies are purchased per account. Paste the credentials from your provider.

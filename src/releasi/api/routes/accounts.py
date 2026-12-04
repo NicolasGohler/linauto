@@ -156,57 +156,80 @@ async def _enrich_account(account, repo: Repository) -> AccountOut:
     return out
 
 
-async def _test_proxy(proxy_url: Optional[str]) -> ProxyTestResponse:
-    """Ping ipinfo.io through the proxy to verify it works.
+_PROXY_PROBES = 4
+_PROXY_PROBE_TIMEOUT = 15.0
+_PROXY_SLOW_MS = 3000
 
-    Returns ok=True with IP + country on success. On auth failure, timeout,
-    connection refused, etc. returns ok=False with a human-friendly message.
-    Uses httpx (no browser) — safe to call freely, costs no LinkedIn traffic.
-    """
+
+async def _proxy_probe(proxy_url: Optional[str]) -> dict:
+    """One request to ipinfo.io through the proxy on a fresh connection."""
     import time
     import httpx
     start = time.monotonic()
     try:
-        client_kwargs = {"timeout": 10.0}
+        kwargs: dict = {"timeout": _PROXY_PROBE_TIMEOUT}
         if proxy_url:
-            client_kwargs["proxy"] = proxy_url
-        async with httpx.AsyncClient(**client_kwargs) as client:
+            kwargs["proxy"] = proxy_url
+        async with httpx.AsyncClient(**kwargs) as client:
             resp = await client.get("https://ipinfo.io/json")
-        elapsed = int((time.monotonic() - start) * 1000)
+        ms = int((time.monotonic() - start) * 1000)
         if resp.status_code != 200:
-            return ProxyTestResponse(
-                ok=False, latency_ms=elapsed,
-                error=f"Unexpected status {resp.status_code}",
-            )
+            return {"ok": False, "ms": ms, "error": f"Unexpected status {resp.status_code}"}
         data = resp.json()
-        return ProxyTestResponse(
-            ok=True,
-            ip=data.get("ip"),
-            country=data.get("country"),
-            latency_ms=elapsed,
-        )
+        return {"ok": True, "ms": ms, "ip": data.get("ip"), "country": data.get("country")}
     except httpx.ProxyError as e:
-        elapsed = int((time.monotonic() - start) * 1000)
         msg = str(e).lower()
-        if "407" in msg or "authentication" in msg or "auth" in msg:
-            err = "Authentication failed — check username/password"
+        if "407" in msg or "auth" in msg:
+            err = "Authentication failed: check username/password"
         else:
             err = f"Proxy connection failed: {e}"
-        return ProxyTestResponse(ok=False, latency_ms=elapsed, error=err)
+        return {"ok": False, "ms": int((time.monotonic() - start) * 1000), "error": err, "fatal": "407" in msg or "auth" in msg}
     except httpx.ConnectError as e:
-        elapsed = int((time.monotonic() - start) * 1000)
-        return ProxyTestResponse(
-            ok=False, latency_ms=elapsed,
-            error=f"Cannot reach proxy host/port: {e}",
-        )
+        return {"ok": False, "ms": int((time.monotonic() - start) * 1000), "error": f"Cannot reach proxy host/port: {e}"}
     except httpx.TimeoutException:
-        elapsed = int((time.monotonic() - start) * 1000)
-        return ProxyTestResponse(
-            ok=False, latency_ms=elapsed, error="Connection timed out",
-        )
+        return {"ok": False, "ms": int((time.monotonic() - start) * 1000), "error": "Connection timed out"}
     except Exception as e:
-        elapsed = int((time.monotonic() - start) * 1000)
-        return ProxyTestResponse(ok=False, latency_ms=elapsed, error=str(e))
+        return {"ok": False, "ms": int((time.monotonic() - start) * 1000), "error": str(e) or type(e).__name__}
+
+
+async def _test_proxy(proxy_url: Optional[str]) -> ProxyTestResponse:
+    """Check a proxy with several parallel probes to ipinfo.io (never LinkedIn).
+
+    One request says little: a flaky proxy passes one try and times out the
+    next. A browser opens many connections, so we open several at once and
+    report how many failed and how slow the worst one was. ``ok`` means the
+    proxy works at all; ``stable`` means it is fit for browser traffic.
+    """
+    import asyncio
+    import statistics
+    results = await asyncio.gather(*[_proxy_probe(proxy_url) for _ in range(_PROXY_PROBES)])
+    good = [r for r in results if r["ok"]]
+    bad = [r for r in results if not r["ok"]]
+    slowest = max(r["ms"] for r in results)
+    if not good:
+        err = next((r["error"] for r in bad if r.get("fatal")), bad[0]["error"])
+        return ProxyTestResponse(
+            ok=False, error=err, probes=len(results), failures=len(bad),
+            slowest_ms=slowest, stable=False,
+        )
+    median = int(statistics.median(r["ms"] for r in good))
+    stable = not bad and slowest < _PROXY_SLOW_MS
+    warning = None
+    if not stable:
+        parts = []
+        if bad:
+            parts.append(f"{len(bad)} of {len(results)} checks failed ({bad[0]['error'].lower()})")
+        if slowest >= _PROXY_SLOW_MS:
+            parts.append(f"slowest took {slowest / 1000:.1f}s")
+        warning = (
+            "Unstable: " + ", ".join(parts)
+            + ". LinkedIn pages will load slowly or time out; ask the provider for a replacement IP."
+        )
+    return ProxyTestResponse(
+        ok=True, ip=good[0].get("ip"), country=good[0].get("country"),
+        latency_ms=median, probes=len(results), failures=len(bad),
+        slowest_ms=slowest, stable=stable, warning=warning,
+    )
 
 
 @router.get("/accounts", response_model=List[AccountOut])
@@ -603,7 +626,13 @@ async def start_login_session(
     if not proxy_url:
         raise HTTPException(status_code=409, detail="An account proxy is required; login will not use the server IP")
     try:
-        novnc_path = await manager.start_session(account_id, proxy_url=proxy_url)
+        novnc_path = await manager.start_session(
+            account_id,
+            proxy_url=proxy_url,
+            proxy_country=account.proxy_country,
+            user_agent=account.user_agent,
+            timezone=account.timezone,
+        )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to start login session: {e}")
 
@@ -735,6 +764,9 @@ async def start_browse_session(
             proxy_url=proxy_url,
             li_at_cookie=account.li_at_cookie or None,
             start_url="https://www.linkedin.com/feed/",
+            proxy_country=account.proxy_country,
+            user_agent=account.user_agent,
+            timezone=account.timezone,
         )
     except Exception as e:
         raise HTTPException(status_code=500, detail=f"Failed to start browse session: {e}")
@@ -747,15 +779,27 @@ async def browse_session_status(
     account_id: str,
     repo: Repository = Depends(get_repo),
 ):
-    """Check if a browse session is currently active for this account."""
+    """Is a noVNC session (login or browse) running for this account?
+
+    ``mode`` tells the dashboard which one, so a page reload during a login
+    restores the login controls instead of offering to close a "browse"
+    session. ``starting`` is true for the few seconds while the display and
+    browser come up (the first LinkedIn page then loads in the background).
+    """
     account = await repo.get_account(account_id)
     if not account:
         raise HTTPException(status_code=404, detail="Account not found")
 
     from releasi.linkedin.login_session import LoginSessionManager
     manager = LoginSessionManager.get_instance()
-    active = manager.is_active and manager._account_id == account_id
-    return {"active": active}
+    mine = manager.active_account_id == account_id and manager.mode is not None
+    active = mine and manager.is_active
+    return {
+        "active": active,
+        "mode": manager.mode if mine else None,
+        "starting": mine and manager._idle_task is None,
+        "novnc_url": manager.novnc_path() if active else None,
+    }
 
 
 @router.post("/accounts/{account_id}/browse-session/close")

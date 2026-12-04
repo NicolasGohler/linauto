@@ -142,7 +142,7 @@ async def test_cancelled_finish_closes_browser_and_releases_lease(manager):
     extracting = asyncio.Event()
     context = manager._context
 
-    async def block(*args):
+    async def block(*args, **kwargs):
         extracting.set()
         await asyncio.Event().wait()
 
@@ -163,7 +163,7 @@ async def test_cancelled_start_releases_external_reservation(monkeypatch):
     starting = asyncio.Event()
     context = SimpleNamespace(close=AsyncMock())
 
-    async def block(*args):
+    async def block(*args, **kwargs):
         manager._context = context
         starting.set()
         await asyncio.Event().wait()
@@ -211,3 +211,25 @@ async def test_cancelled_cleanup_waits_for_browser_close_before_unlocking(manage
     with pytest.raises(asyncio.CancelledError):
         await task
     assert not pool.is_busy("account")
+
+
+async def test_initial_navigation_retries_once_then_gives_up():
+    manager = LoginSessionManager()
+    page = SimpleNamespace(goto=AsyncMock(side_effect=TimeoutError("slow proxy")), is_closed=lambda: False)
+    await manager._initial_navigation(page, "https://www.linkedin.com/login")
+    assert page.goto.await_count == 2
+
+
+async def test_cleanup_cancels_pending_first_page_load(manager):
+    started = asyncio.Event()
+
+    async def slow_nav():
+        started.set()
+        await asyncio.Event().wait()
+
+    manager._nav_task = asyncio.create_task(slow_nav())
+    await started.wait()
+    nav = manager._nav_task
+    await manager._cleanup()
+    assert nav.cancelled()
+    assert manager._nav_task is None

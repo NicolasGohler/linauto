@@ -98,8 +98,14 @@ class ProxyTestResponse(BaseModel):
     ok: bool
     ip: Optional[str] = None
     country: Optional[str] = None
-    latency_ms: Optional[int] = None
+    latency_ms: Optional[int] = None  # median of successful probes
     error: Optional[str] = None
+    # Several parallel probes, each on a fresh connection like a browser opens.
+    probes: Optional[int] = None
+    failures: Optional[int] = None
+    slowest_ms: Optional[int] = None
+    stable: Optional[bool] = None
+    warning: Optional[str] = None
 
 
 class CookieUpdate(BaseModel):

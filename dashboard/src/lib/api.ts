@@ -125,7 +125,14 @@ export const closeBrowseSession = (id: string) =>
   });
 
 export const getBrowseSessionStatus = (id: string) =>
-  apiFetch<{ active: boolean }>(`/accounts/${id}/browse-session/status`);
+  apiFetch<{
+    active: boolean;
+    /** "login" (fresh sign-in) or "browse" (stored cookie); null when idle. Older backends omit it. */
+    mode?: "login" | "browse" | null;
+    /** True while the session's browser is still starting up. */
+    starting?: boolean;
+    novnc_url?: string | null;
+  }>(`/accounts/${id}/browse-session/status`);
 
 export const fetchAccountActivity = (id: string, limit = 500) =>
   apiFetch<ActionLog[]>(`/accounts/${id}/activity?limit=${limit}`);

@@ -31,6 +31,13 @@ export interface ProxyTestResult {
   country?: string | null;
   latency_ms?: number | null;
   error?: string | null;
+  /** Parallel probes run, how many failed, and the slowest one. */
+  probes?: number | null;
+  failures?: number | null;
+  slowest_ms?: number | null;
+  /** False when any probe failed or was slow: works, but not fit for browser traffic. */
+  stable?: boolean | null;
+  warning?: string | null;
 }
 
 export interface CampaignStatDaily {
