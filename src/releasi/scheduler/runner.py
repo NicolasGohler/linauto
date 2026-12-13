@@ -528,6 +528,19 @@ def _campaign_has_window(campaign) -> bool:
     )
 
 
+def _local_weekday(account, now: datetime) -> int:
+    """Weekday (Mon=0) of naive-UTC ``now`` in the account's timezone (UTC if unset/invalid)."""
+    from datetime import timezone as _tz
+    from zoneinfo import ZoneInfo
+    aware = now.replace(tzinfo=_tz.utc)
+    try:
+        if account.timezone:
+            aware = aware.astimezone(ZoneInfo(account.timezone))
+    except Exception:
+        pass
+    return aware.weekday()
+
+
 def _send_window(account, campaign, now: datetime):
     """Today's (start, end) naive UTC for sending this campaign's actions.
 
@@ -536,6 +549,15 @@ def _send_window(account, campaign, now: datetime):
     campaign follows the account's work window, as before.
     """
     if not _campaign_has_window(campaign):
+        # Account-hours campaigns honour the campaign's weekend switch too:
+        # before 2026-12-13 they sent every day, so "Also send on weekends"
+        # off still sent Sat/Sun invites and follow-ups.
+        if (
+            campaign is not None
+            and not getattr(campaign, "weekend_enabled", False)
+            and _local_weekday(account, now) not in get_settings().work_days
+        ):
+            return None
         return _continuous_window(account)
     from releasi.scheduler import pacing
 
