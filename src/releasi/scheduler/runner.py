@@ -238,6 +238,26 @@ def _acct_day_start_utc(account) -> datetime:
     return midnight.astimezone(_dt_tz.utc).replace(tzinfo=None)
 
 
+def _acct_week_start_utc(account) -> datetime:
+    """The account's local Monday 00:00 of the current week, as naive UTC."""
+    local = _acct_local_now(account)
+    monday = (local - timedelta(days=local.weekday())).replace(
+        hour=0, minute=0, second=0, microsecond=0
+    )
+    return monday.astimezone(_dt_tz.utc).replace(tzinfo=None)
+
+
+def weekly_budget_remaining(weekly_limit: Optional[int], sent_this_week: int) -> Optional[int]:
+    """Invites left this Mon-Sun week, or None when no weekly cap is set. Pure.
+
+    LinkedIn silently drops invites past roughly 175-190 per week while the click
+    still looks successful, so the cap must be enforced before sending.
+    """
+    if not weekly_limit or weekly_limit <= 0:
+        return None
+    return max(0, weekly_limit - max(0, sent_this_week))
+
+
 def _followup_cycle_allowance(remaining_cap: int, now: datetime, window_end: datetime,
                               cycle_minutes: int = 30) -> int:
     """How many follow-up leads to start this cycle so the cap spreads over the window.
@@ -1233,6 +1253,24 @@ async def dispatch():
                 logger.info("dispatch.daily_limit_reached", account=account.name)
                 continue
 
+            # Weekly cap (Mon-Sun, account-local). LinkedIn silently drops invites
+            # past ~175-190/week, so stop before that instead of logging fake sends.
+            _week_sent = await repo.count_connection_requests_since(
+                account.id, _acct_week_start_utc(account)
+            )
+            _week_left = weekly_budget_remaining(account.weekly_limit, _week_sent)
+            if _week_left is not None:
+                if _week_left <= 0:
+                    logger.info(
+                        "dispatch.weekly_cap_reached",
+                        account=account.name,
+                        weekly_limit=account.weekly_limit,
+                        sent_this_week=_week_sent,
+                    )
+                    continue
+                if _week_left < remaining:
+                    remaining = _week_left
+
             # Quick DB pre-check: skip browser entirely if no work to do.
             campaigns_preview = await repo.get_invite_campaigns(account.id)
 
@@ -1416,6 +1454,12 @@ async def pacing_watchdog():
             work_start, work_end = window
             sent = await repo.get_daily_requests_sent(account.id)
             limit = account.daily_limit
+            _wk_left = weekly_budget_remaining(
+                account.weekly_limit,
+                await repo.count_connection_requests_since(account.id, _acct_week_start_utc(account)),
+            )
+            if _wk_left is not None and _wk_left <= 0:
+                continue  # weekly cap reached on purpose; not "behind pace"
             if sent == 0 and local_date.weekday() not in get_settings().work_days:
                 continue  # non-work day with no activity: nothing to flag
 
@@ -1454,12 +1498,12 @@ async def pacing_watchdog():
                             f"({sent}/{limit} today). Add or unpause a lead list."
                         )
             elif now >= work_end and _once("recap"):
-                week_start = local_date - timedelta(days=local_date.weekday())
-                week_sent = await repo.get_weekly_request_count(account.id, week_start)
+                week_sent = await repo.count_connection_requests_since(account.id, _acct_week_start_utc(account))
                 mark = ":white_check_mark:" if sent >= limit else ":warning:"
+                cap = f"/{account.weekly_limit} weekly cap" if account.weekly_limit else ""
                 await slack_notify(
                     f"{mark} *{account.name}* daily recap: {sent}/{limit} connection requests. "
-                    f"Week to date: {week_sent} (full week at this limit: {limit * 5} on weekdays)."
+                    f"Week to date: {week_sent}{cap}."
                 )
     except Exception as e:
         logger.error("pacing_watchdog.failed", error=str(e))
@@ -2845,29 +2889,84 @@ async def _start_api_server():
     asyncio.create_task(server.serve())
 
 
+def quiet_day_reason(
+    *,
+    sent: int,
+    open_campaigns: int,
+    campaigns_with_pending: int,
+    weekly_cap_hit: bool,
+    paused: bool,
+) -> Optional[str]:
+    """Why an account sending nothing on a day is expected, or None if it is not.
+
+    Pure. ``open_campaigns``: invite campaigns (active, invites not paused) whose
+    days include that day (weekday, or weekends enabled). None means "unexplained
+    silence": the account should have sent and did not.
+    """
+    if sent > 0:
+        return "sent"
+    if paused:
+        return "account_paused"
+    if open_campaigns == 0:
+        return "no_open_campaign"  # weekend, weekday-only campaigns, or invites paused
+    if weekly_cap_hit:
+        return "weekly_cap"
+    if campaigns_with_pending == 0:
+        return "no_pending_leads"  # the pacing watchdog already flags this during the day
+    return None
+
+
 async def check_no_activity_alert():
-    """Alert via Slack if zero connection requests were sent in the last 24 hours."""
-    from sqlalchemy import select, func
-    from releasi.db.models import ActionLog, ActionLogStatus
+    """Flag an account that sent no connection requests on its last local day
+    although it was expected to.
+
+    Runs daily at 10:00 UTC and looks at each active account's previous local
+    day. Silence is expected (no alert) on days with no open invite campaign
+    (weekends unless the campaign sends on weekends, "pause invites only"),
+    after the weekly cap, while the account was paused, or with no pending leads.
+    Cookie expiry has its own alert. Replaces the old all-accounts 24h check,
+    which fired every Monday after a normal weekend.
+    """
     repo, session = await _get_repo()
     try:
-        cutoff = datetime.now(_dt_tz.utc) - timedelta(hours=24)
-        result = await session.execute(
-            select(func.count()).select_from(ActionLog).where(
-                ActionLog.action_type == ActionType.CONNECTION_REQUEST,
-                ActionLog.status == ActionLogStatus.SUCCESS,
-                ActionLog.created_at >= cutoff,
+        work_days = get_settings().work_days
+        for account in await repo.list_active_accounts():
+            if account.dispatch_mode == "planned":
+                continue
+            local_now = _acct_local_now(account)
+            day = local_now.date() - timedelta(days=1)
+            day_start_local = local_now.replace(hour=0, minute=0, second=0, microsecond=0) - timedelta(days=1)
+            to_utc = lambda d: d.astimezone(_dt_tz.utc).replace(tzinfo=None)  # noqa: E731
+            day_start, day_end = to_utc(day_start_local), to_utc(day_start_local + timedelta(days=1))
+            week_start = to_utc(day_start_local - timedelta(days=day.weekday()))
+
+            sent = (await repo.count_connection_requests_since(account.id, day_start)
+                    - await repo.count_connection_requests_since(account.id, day_end))
+            week_sent = (await repo.count_connection_requests_since(account.id, week_start)
+                         - await repo.count_connection_requests_since(account.id, day_end))
+            weekly_cap_hit = weekly_budget_remaining(account.weekly_limit, week_sent) == 0
+            paused = bool(account.paused_until and account.paused_until > day_start)
+
+            campaigns = [c for c in await repo.get_invite_campaigns(account.id)
+                         if c.weekend_enabled or day.weekday() in work_days]
+            with_pending = [c for c in campaigns
+                            if await repo.get_pending_leads_via_assignments(c.id, limit=1)]
+
+            reason = quiet_day_reason(
+                sent=sent, open_campaigns=len(campaigns), campaigns_with_pending=len(with_pending),
+                weekly_cap_hit=weekly_cap_hit, paused=paused,
             )
-        )
-        count = result.scalar() or 0
-        if count == 0:
+            if reason is not None:
+                logger.info("alert.quiet_day_ok", account=account.name, day=str(day), sent=sent, reason=reason)
+                continue
+            names = ", ".join(c.name for c in with_pending)
+            cap = f"/{account.weekly_limit}" if account.weekly_limit else ""
             await slack_notify(
-                ":warning: *No connection requests sent in the last 24 hours.* "
-                "Check if the dispatcher is running and accounts are active."
+                f":warning: *{account.name}* sent *no connection requests* on {day.strftime('%a %d %b')} "
+                f"although {names} had leads waiting and could send that day "
+                f"(week to date {week_sent}{cap}). Check the proxy, the session and the dispatcher logs."
             )
-            logger.warning("alert.no_connections_24h")
-        else:
-            logger.info("alert.connections_24h_ok", count=count)
+            logger.warning("alert.quiet_day", account=account.name, day=str(day))
     finally:
         await session.close()
 
@@ -3080,9 +3179,9 @@ async def start_scheduler():
     #     replace_existing=True,
     # )
 
-    # No-activity alert: fires at 10:00 UTC daily (noon Berlin / 6am EDT).
-    # Sends a Slack ping if zero successful connection requests were recorded
-    # in the previous 24 hours across all accounts.
+    # Quiet-day alert: 10:00 UTC daily. Per account, flags a previous local day
+    # with no connection requests only when sending was expected (open invite
+    # campaign with pending leads, weekly cap not hit, not paused).
     scheduler.add_job(
         check_no_activity_alert,
         CronTrigger(hour=10, minute=0),

@@ -881,6 +881,22 @@ class Repository:
         )
         return result.scalar_one_or_none() or 0
 
+    async def count_connection_requests_since(self, account_id: str, since_utc: datetime) -> int:
+        """Successful connection requests logged at or after `since_utc` (naive UTC).
+
+        Used for the weekly cap: counts action_log rows, so it follows the account's
+        local Monday instead of the container's calendar (daily_stats uses date.today()).
+        """
+        result = await self.session.execute(
+            select(func.count(ActionLog.id)).where(
+                ActionLog.account_id == account_id,
+                ActionLog.action_type == ActionType.CONNECTION_REQUEST,
+                ActionLog.status == ActionLogStatus.SUCCESS,
+                ActionLog.created_at >= since_utc,
+            )
+        )
+        return int(result.scalar_one() or 0)
+
     async def get_last_connection_request_at(self, account_id: str) -> Optional[datetime]:
         """Naive-UTC time of the account's most recent successful connection request.
 
