@@ -19,21 +19,9 @@ logger = structlog.get_logger()
 
 
 async def notify_withdrawal_issue(account_name, message):
-    from releasi.config import get_settings
+    # Linauto alerts channel (#linauto) with the workspace bot token; see notifications/slack.py.
     from releasi.notifications.slack import notify
-    settings = get_settings()
-    if settings.slack_bot_token and settings.slack_user_id:
-        return await notify(message)
-    import yaml
-    for path in ("/app/config/settings.yaml", "config/settings.yaml"):
-        try:
-            with open(path) as file:
-                funding = (yaml.safe_load(file) or {}).get("fundraising") or {}
-        except FileNotFoundError:
-            continue
-        return await notify(message, bot_token=funding.get("slack_bot_token", ""),
-                            channel=funding.get("slack_channel") or settings.slack_user_id)
-    return False
+    return await notify(message)
 
 
 async def count_invitations(account, *, pool=None):
