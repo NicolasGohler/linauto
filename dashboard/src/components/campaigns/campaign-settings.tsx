@@ -41,6 +41,12 @@ function fmtHours(h: number) {
   return h < 1 ? `${Math.round(h * 60)}m` : `${Math.round(h * 10) / 10}h`;
 }
 
+/** Whole number inside [min, max]; blank or invalid input falls back. */
+function clampInt(value: string, min: number, max: number, fallback: number) {
+  const n = Math.round(Number(value));
+  return value.trim() === "" || !Number.isFinite(n) ? fallback : Math.min(max, Math.max(min, n));
+}
+
 // ── Layout primitives ────────────────────────────────────────────────────────
 
 function Section({
@@ -171,6 +177,11 @@ export function CampaignSettings({ campaign }: { campaign: Campaign }) {
     openToWork: c.filter_exclude_open_to_work,
     inactiveOn: c.filter_max_inactive_days != null,
     inactiveDays: String(c.filter_max_inactive_days ?? 90),
+    thirdOff: c.filter_exclude_third_degree ?? false,
+    retryOn: c.third_degree_retry_days != null,
+    retryDays: String(c.third_degree_retry_days ?? 45),
+    retryMax: String(c.third_degree_retry_max ?? 2),
+    retryDaily: String(c.third_degree_retry_daily ?? 5),
     followupOn: c.followup_enabled,
     delayHours: String(c.followup_delay_hours),
     m1: c.followup_message_1 ?? "",
@@ -254,6 +265,13 @@ export function CampaignSettings({ campaign }: { campaign: Campaign }) {
     if (f.openToWork !== c.filter_exclude_open_to_work) d.filter_exclude_open_to_work = f.openToWork;
     const inactive = f.inactiveOn ? Math.max(1, Number(f.inactiveDays) || 90) : null;
     if (inactive !== (c.filter_max_inactive_days ?? null)) d.filter_max_inactive_days = inactive;
+    if (f.thirdOff !== (c.filter_exclude_third_degree ?? false)) d.filter_exclude_third_degree = f.thirdOff;
+    const retryDays = f.retryOn ? clampInt(f.retryDays, 1, 365, 45) : null;
+    if (retryDays !== (c.third_degree_retry_days ?? null)) d.third_degree_retry_days = retryDays;
+    const retryMax = clampInt(f.retryMax, 1, 10, 2);
+    if (retryMax !== (c.third_degree_retry_max ?? 2)) d.third_degree_retry_max = retryMax;
+    const retryDaily = clampInt(f.retryDaily, 1, 50, 5);
+    if (retryDaily !== (c.third_degree_retry_daily ?? 5)) d.third_degree_retry_daily = retryDaily;
     if (f.followupOn !== c.followup_enabled) d.followup_enabled = f.followupOn;
     const delay = Number(f.delayHours) || 0;
     if (delay !== c.followup_delay_hours) d.followup_delay_hours = delay;
@@ -503,6 +521,49 @@ export function CampaignSettings({ campaign }: { campaign: Campaign }) {
               }
               control={<Switch id="inactive" checked={f.inactiveOn} onCheckedChange={(v) => set("inactiveOn", v)} />}
             />
+            <Row
+              htmlFor="thirdOff"
+              label="Skip 3rd-degree profiles"
+              hint="Only invite people who share a connection with this account."
+              control={<Switch id="thirdOff" checked={f.thirdOff} onCheckedChange={(v) => set("thirdOff", v)} />}
+            />
+            {f.thirdOff && (
+              <Row
+                htmlFor="retryOn"
+                label="Try 3rd-degree skips again later"
+                hint={
+                  f.retryOn
+                    ? "They get an invite if they are 2nd-degree by then and pass the other filters. New people always go first."
+                    : "Off: they stay skipped."
+                }
+                control={<Switch id="retryOn" checked={f.retryOn} onCheckedChange={(v) => set("retryOn", v)} />}
+              >
+                {f.retryOn && (
+                  <div className="grid grid-cols-3 gap-2">
+                    {(
+                      [
+                        ["retryDays", "Wait (days)", 365],
+                        ["retryMax", "Max retries", 10],
+                        ["retryDaily", "Max per day", 50],
+                      ] as const
+                    ).map(([key, label, max]) => (
+                      <div key={key} className="space-y-1">
+                        <label htmlFor={key} className="block text-xs text-muted-foreground">{label}</label>
+                        <Input
+                          id={key}
+                          type="number"
+                          min="1"
+                          max={max}
+                          value={f[key]}
+                          onChange={(e) => set(key, e.target.value)}
+                          className="h-7 text-xs"
+                        />
+                      </div>
+                    ))}
+                  </div>
+                )}
+              </Row>
+            )}
           </Section>
         </div>
 

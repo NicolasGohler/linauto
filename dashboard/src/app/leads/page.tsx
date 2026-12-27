@@ -81,6 +81,7 @@ const SKIP_REASON_OPTIONS = [
   { value: "filter_low_connections", label: "Filter: low connections" },
   { value: "filter_open_to_work", label: "Filter: open to work" },
   { value: "filter_inactive", label: "Filter: inactive" },
+  { value: "filter_third_degree", label: "Filter: 3rd degree" },
   { value: "already_connected", label: "Already connected" },
 ];
 

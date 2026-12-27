@@ -90,6 +90,14 @@ export interface Campaign {
   filter_exclude_open_to_work: boolean;
   /** Skip leads with no visible post/comment in this many days. null = off. */
   filter_max_inactive_days: number | null;
+  /** Skip 3rd-degree profiles instead of inviting them. */
+  filter_exclude_third_degree: boolean;
+  /** Days before a 3rd-degree skip is checked again. null = never. */
+  third_degree_retry_days: number | null;
+  /** Re-checks per lead before giving up. */
+  third_degree_retry_max: number;
+  /** Re-checks per day for the whole campaign. */
+  third_degree_retry_daily: number;
   /** Follow-up order across campaigns sharing the daily message cap (higher first). */
   followup_priority: number;
   csv_filename: string | null;
