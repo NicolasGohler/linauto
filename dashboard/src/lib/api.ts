@@ -461,9 +461,6 @@ export const startFindX = (leadId: string) =>
 export const getFindXStatus = (leadId: string, taskId: string) =>
   apiFetch<FindXTask>(`/leads/${leadId}/find-x/${taskId}`);
 
-export const enrichLeadPhone = (leadId: string) =>
-  apiFetch<{ phone: string | null; found: boolean }>(`/leads/${leadId}/enrich-phone`, { method: "POST" });
-
 // ── Lead notes (HubSpot-style multi-note) ───────────────────────────────────
 
 export const fetchLeadNotes = (leadId: string) =>

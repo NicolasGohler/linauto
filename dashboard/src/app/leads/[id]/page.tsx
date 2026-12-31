@@ -15,7 +15,6 @@ import {
   useFindTelegramStatus,
   useFindX,
   useFindXStatus,
-  useEnrichLeadPhone,
   useLeadNotes,
   useCreateLeadNote,
   useUpdateLeadNote,
@@ -35,6 +34,24 @@ import {
 import { cn } from "@/lib/utils";
 
 // ── helpers ──────────────────────────────────────────────────────────────────
+
+/**
+ * Link to this person in Apollo, for looking them up by hand. Linauto itself never calls Apollo.
+ * With a person ID it opens the profile, otherwise a search on name and company.
+ */
+function apolloLink(lead: {
+  first_name: string | null; last_name: string | null; company: string | null;
+  extra_data: Record<string, unknown> | null;
+}): { href: string; exact: boolean } | null {
+  const id = lead.extra_data?.apollo_person_id;
+  if (typeof id === "string" && /^[0-9a-f]{24}$/.test(id)) {
+    return { href: `https://app.apollo.io/#/people/${id}`, exact: true };
+  }
+  if (!lead.last_name) return null;
+  // "Shumosic, CFP, AIF" -> "Shumosic": credentials would leave the search empty.
+  const terms = [lead.first_name, lead.last_name.split(",")[0], lead.company].filter(Boolean).join(" ");
+  return { href: `https://app.apollo.io/#/people?page=1&qKeywords=${encodeURIComponent(terms)}`, exact: false };
+}
 
 function relativeDate(dateStr: string): { label: string; full: string } {
   const d = new Date(dateStr.endsWith("Z") ? dateStr : dateStr + "Z");
@@ -1121,7 +1138,6 @@ export default function LeadDetailPage() {
   const requeue = useRequeueLead();
   const remove = useDeleteLead();
   const restore = useRestoreLead();
-  const enrichPhone = useEnrichLeadPhone(id);
 
   const save = useCallback(async (field: string, value: string | null) => {
     await update.mutateAsync({ [field]: value });
@@ -1147,6 +1163,7 @@ export default function LeadDetailPage() {
   }
 
   const displayName = [lead.first_name, lead.last_name].filter(Boolean).join(" ") || "Unnamed lead";
+  const apollo = apolloLink(lead);
   const canSkip = lead.status === "pending" || lead.status === "scheduled";
   const canRequeue = lead.status === "error" || lead.status === "skipped" || lead.status === "withdrawn";
   const isRemoved = lead.status === "removed";
@@ -1195,6 +1212,17 @@ export default function LeadDetailPage() {
           >
             <Link2 className="h-4 w-4" />
           </a>
+          )}
+          {apollo && (
+            <a
+              href={apollo.href}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex h-8 items-center gap-1 rounded-md px-2 text-xs font-medium text-muted-foreground hover:bg-muted transition-colors"
+              title={apollo.exact ? "Open Apollo profile" : "Search for this person in Apollo"}
+            >
+              Apollo <ExternalLink className="h-3 w-3" />
+            </a>
           )}
           {lead.twitter_url && (
             <a
@@ -1286,31 +1314,8 @@ export default function LeadDetailPage() {
                 )}
               </div>
 
-              <div className="flex items-end gap-2">
-                <div className="flex-1 min-w-0">
-                  <InlineField label="Phone" value={lead.phone} placeholder="Add phone"
-                    onSave={(v) => save("phone", v)} />
-                </div>
-                <button
-                  onClick={async () => {
-                    try {
-                      const r = await enrichPhone.mutateAsync();
-                      if (r.found) toast.success(`Phone found: ${r.phone}`);
-                      else toast.info("No phone found on Apollo");
-                    } catch (e: unknown) {
-                      toast.error(e instanceof Error ? e.message : "Enrich failed");
-                    }
-                  }}
-                  disabled={enrichPhone.isPending}
-                  className="mb-1.5 flex items-center gap-1 rounded px-2 py-1 text-xs text-plum border border-plum-line hover:bg-plum-soft/70 disabled:opacity-40 transition-colors whitespace-nowrap"
-                  title="Look up phone via Apollo"
-                >
-                  {enrichPhone.isPending
-                    ? <Loader2 className="h-3 w-3 animate-spin" />
-                    : <Sparkles className="h-3 w-3" />}
-                  {enrichPhone.isPending ? "…" : "Enrich"}
-                </button>
-              </div>
+              <InlineField label="Phone" value={lead.phone} placeholder="Add phone"
+                onSave={(v) => save("phone", v)} />
 
               {lead.lead_lists && lead.lead_lists.length > 0 && (
                 <div className="flex flex-col gap-1 py-1.5">

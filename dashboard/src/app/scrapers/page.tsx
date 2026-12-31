@@ -311,7 +311,7 @@ function FundraisingRunPanel() {
           </div>
           <div>
             <h3 className="text-sm font-semibold leading-tight">Fundraising Agent</h3>
-            <p className="text-xs text-muted-foreground mt-0.5">Weekly — Monday 09:00 UTC · CryptoRank + RootData + Apollo</p>
+            <p className="text-xs text-muted-foreground mt-0.5">Weekly — Monday 09:00 UTC · CryptoRank + RootData</p>
           </div>
         </div>
         <div className="flex items-center gap-2">

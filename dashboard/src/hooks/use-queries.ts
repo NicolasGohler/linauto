@@ -634,16 +634,6 @@ export function useFindXStatus(leadId: string, taskId: string | null) {
   });
 }
 
-export function useEnrichLeadPhone(leadId: string) {
-  const qc = useQueryClient();
-  return useMutation({
-    mutationFn: () => api.enrichLeadPhone(leadId),
-    onSuccess: (data) => {
-      if (data.found) qc.invalidateQueries({ queryKey: ["lead", leadId] });
-    },
-  });
-}
-
 // ── Lead notes (HubSpot-style multi-note) ───────────────────────────────────
 
 export function useLeadNotes(leadId: string) {
